@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="Снимай этикетки пачек, смотри их на карте района и бери те, что лежат ближе всего друг к другу.">
+<title>Пачки Sielce</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Пачки">
+<link rel="preload" href="fonts/sofia-sans-condensed-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" data-tab="scan">
+  <header class="top">
+    <span class="brand">Пачки</span>
+    <span class="district" id="district"></span>
+    <span class="count"><small>в куче</small><b id="count">0</b></span>
+    <button class="top-btn" id="settings-btn" type="button" aria-label="Настройки"></button>
+  </header>
+
+  <main>
+    <section class="screen" id="screen-scan" aria-label="Съёмка этикеток">
+      <div class="finder">
+        <video id="video" playsinline muted autoplay></video>
+        <div class="corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="flash" id="flash" aria-hidden="true"></div>
+        <p class="finder-msg" id="finder-msg" hidden></p>
+        <div class="verdict" id="verdict" role="status" hidden></div>
+        <button class="chip" id="engine-chip" type="button"></button>
+        <button class="sq-btn" id="torch-btn" type="button" aria-label="Фонарик" aria-pressed="false" hidden></button>
+        <button class="sq-btn wide" id="type-btn" type="button">Вписать адрес</button>
+      </div>
+      <div class="feed" id="feed" aria-live="polite" data-empty="Наведи камеру на этикетку так, чтобы адрес получателя попал в кадр, и нажми кнопку."></div>
+      <div class="mode" id="mode" role="group" aria-label="Что делать со снятой этикеткой" hidden>
+        <button type="button" data-mode="add" aria-pressed="true">Добавляю пачки</button>
+        <button type="button" data-mode="check" aria-pressed="false">Проверяю рейс</button>
+      </div>
+      <button class="shutter" id="shutter" type="button">Снять этикетку</button>
+      <input type="file" id="file" accept="image/*" capture="environment" hidden>
+    </section>
+
+    <section class="screen" id="screen-map" aria-label="Карта района" hidden>
+      <div class="map-wrap">
+        <div id="map"></div>
+        <div class="map-tools">
+          <button class="sq-btn" id="locate-btn" type="button" aria-label="Показать, где я"></button>
+          <button class="sq-btn" id="fit-btn" type="button" aria-label="Показать весь район"></button>
+        </div>
+        <div class="aim" id="aim" aria-hidden="true" hidden></div>
+      </div>
+      <div class="panel" id="panel"></div>
+    </section>
+
+    <section class="screen" id="screen-run" aria-label="Рейс" hidden>
+      <div class="run" id="run"></div>
+    </section>
+  </main>
+
+  <nav class="tabs" aria-label="Разделы">
+    <button type="button" data-tab="scan" aria-current="page">Скан</button>
+    <button type="button" data-tab="map">Карта</button>
+    <button type="button" data-tab="run">Рейс<span id="tab-run-n"></span></button>
+  </nav>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<noscript><p class="fatal">Приложению нужен JavaScript. Включи его в настройках браузера.</p></noscript>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous" defer></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

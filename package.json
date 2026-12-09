@@ -1,0 +1,11 @@
+{
+  "name": "paczki",
+  "private": true,
+  "type": "module",
+  "description": "PWA курьера: скан этикетки -> точка на карте -> подбор ближайших пачек",
+  "scripts": {
+    "serve": "node tools/serve.mjs . 5173",
+    "data": "node tools/build-data.mjs",
+    "test": "node --test tools/test.mjs"
+  }
+}

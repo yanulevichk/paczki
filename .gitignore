@@ -1,0 +1,12 @@
+# downloaded map data used while building the district base
+raw-*.json
+*.osm
+# photos of real labels carry personal data and never belong in the repository
+labels/
+*.jpg
+*.jpeg
+*.webp
+*.heic
+node_modules/
+.DS_Store
+Thumbs.db

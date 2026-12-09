@@ -1,0 +1,243 @@
+// Reading a label photo. Two engines:
+//   aiRead   - Claude looks at the photo and returns the recipient address as fields (needs the user's API key)
+//   localOcr - Tesseract runs on the phone and returns raw text (free, works offline once downloaded)
+// Both libraries are loaded only when first needed.
+import { prepare, findLabel } from './prep.js';
+
+export { findLabel };
+
+const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.19.0/+esm';
+
+export const MODELS = [
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', note: 'самая точная' },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', note: 'быстрее и вдвое дешевле' },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', note: 'самая быстрая, в 40 раз дешевле' },
+];
+
+// Opus and Sonnet can hand a declined request to another model on the server side; Haiku 5.5 has no such fallback.
+const HAS_SERVER_FALLBACK = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
+
+/** kind: auth | billing | rate | network | server | refused | format | request */
+export class ReadError extends Error {
+  constructor(kind, message) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+// ---------- Claude ----------
+
+let sdkPromise = null;
+function loadSdk() {
+  if (!sdkPromise) {
+    sdkPromise = import(SDK_URL).then((m) => m.default || m.Anthropic).catch(() => {
+      sdkPromise = null;
+      throw new ReadError('network', 'Не загрузилась библиотека Claude: нет связи.');
+    });
+  }
+  return sdkPromise;
+}
+
+const FIELDS = ['street', 'building', 'apartment', 'postcode', 'city', 'parcel'];
+const ADDRESS_SCHEMA = {
+  type: 'object',
+  properties: { found: { type: 'boolean' }, ...Object.fromEntries(FIELDS.map((f) => [f, { type: 'string' }])) },
+  required: ['found', ...FIELDS],
+  additionalProperties: false,
+};
+
+function systemPrompt(streets, city) {
+  return `You read photos of courier parcel labels in Poland. A courier is sorting parcels for one delivery district, and an app places every parcel on a map by its delivery address, so a wrong house number sends the courier to the wrong building.
+
+Find the recipient's delivery address. Labels head it "Odbiorca", "Adresat", "Dostawa", "Receiver" or "Do". Ignore the sender ("Nadawca"), return addresses, depot and routing codes, and phone numbers. On GLS labels the recipient block sits in the lower left under "Odbiorca", the sender is printed sideways along the right edge, and the large "Zip code" at the top is the recipient's postcode.
+
+If the printed recipient address is torn, covered or cut off and somebody has written an address on the label by hand, use the handwritten one.
+
+Return these fields:
+- found: true when a recipient street address is readable, otherwise false.
+- street: the street name only, without "ul.", "al." and without the house number.
+- building: the building number exactly as printed, including a letter or a range, for example "12A" or "8/10".
+- apartment: the flat or unit number when the label marks it separately (after "m.", "lok." and similar), otherwise an empty string.
+- postcode: for example "00-738", or an empty string.
+- city: as printed, or an empty string.
+- parcel: the parcel number, digits and letters only. On GLS labels it is the 12-digit number printed between the two square codes. On other labels use the main tracking number. An empty string if it cannot be read.
+
+Polish building numbers can contain a slash themselves ("8/10" may be a single building). When the label prints something like "10/25" with no separate flat marker, put "10/25" into building and leave apartment empty: the app checks it against the real building numbers of the street.
+
+The courier's district is in ${city} and has these streets:
+${streets.join(', ')}
+
+If the recipient's street is one of them, even abbreviated, printed without the first name or with a small misprint, write it exactly as in this list. If it is a different street, write what the label says.
+
+Use an empty string for anything you cannot read. Never guess a digit: an empty building is better than a wrong one.`;
+}
+
+const PLAIN_JSON = ' Answer with one JSON object and nothing else. Its keys: found (true or false), street, building, apartment, postcode, city, parcel (all strings).';
+
+function toReadError(e, Anthropic) {
+  if (e instanceof ReadError) return e;
+  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
+    return new ReadError('auth', 'Ключ Claude не подошёл. Проверь его в настройках.');
+  }
+  if (e instanceof Anthropic.RateLimitError) return new ReadError('rate', 'Claude просит подождать: слишком много запросов подряд.');
+  if (e instanceof Anthropic.BadRequestError) {
+    if (/credit balance/i.test(e.message)) return new ReadError('billing', 'На счёте Claude закончились деньги. Пополни баланс в Claude Console.');
+    return new ReadError('request', 'Claude не принял запрос: ' + e.message);
+  }
+  if (e instanceof Anthropic.APIConnectionError) return new ReadError('network', 'Нет связи с Claude.');
+  if (e instanceof Anthropic.APIError) return new ReadError('server', 'Claude сейчас недоступен' + (e.status ? ` (ошибка ${e.status}).` : '.'));
+  return new ReadError('network', 'Нет связи с Claude.');
+}
+
+// The request is tried in up to three shapes, richest first, and the first one the API accepts is remembered:
+//   0 - structured answer + server-side fallback to another model if this one declines
+//   1 - structured answer
+//   2 - plain request, the answer is asked for as JSON in words
+const SHAPE_KEY = 'paczki.aishape.';
+const firstShape = (model) => {
+  const lowest = HAS_SERVER_FALLBACK.has(model) ? 0 : 1;
+  try {
+    const saved = parseInt(localStorage.getItem(SHAPE_KEY + model), 10);
+    return Number.isInteger(saved) && saved >= lowest && saved <= 2 ? saved : lowest;
+  } catch {
+    return lowest;
+  }
+};
+const rememberShape = (model, shape) => {
+  try {
+    localStorage.setItem(SHAPE_KEY + model, String(shape));
+  } catch {}
+};
+
+function readObject(text) {
+  const a = text.indexOf('{');
+  const b = text.lastIndexOf('}');
+  if (a === -1 || b <= a) throw new Error('no object');
+  const raw = JSON.parse(text.slice(a, b + 1));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not an object');
+  const out = { found: raw.found === true || raw.found === 'true' };
+  for (const f of FIELDS) out[f] = raw[f] == null ? '' : String(raw[f]).trim();
+  return out;
+}
+
+/**
+ * Ask Claude for the recipient address on a label photo.
+ * Returns { found, street, building, apartment, postcode, city, parcel }.
+ */
+export async function aiRead(canvas, { apiKey, model, streets, city }) {
+  const Anthropic = await loadSdk();
+  // The key belongs to the person using this phone and goes straight from their browser to Anthropic.
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 30000 });
+  const data = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+  const request = (shape) => {
+    const params = {
+      model,
+      max_tokens: 4096,
+      system: systemPrompt(streets, city),
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+            { type: 'text', text: 'Read the recipient address on this parcel label.' + (shape === 2 ? PLAIN_JSON : '') },
+          ],
+        },
+      ],
+    };
+    if (shape < 2) params.output_config = { effort: 'low', format: { type: 'json_schema', schema: ADDRESS_SCHEMA } };
+    if (shape === 0) return client.beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+    return client.messages.create(params);
+  };
+
+  let response;
+  for (let shape = firstShape(model); ; shape++) {
+    try {
+      response = await request(shape);
+      rememberShape(model, shape);
+      break;
+    } catch (e) {
+      const billing = e instanceof Anthropic.BadRequestError && /credit balance/i.test(e.message);
+      if (e instanceof Anthropic.BadRequestError && !billing && shape < 2) continue;
+      throw toReadError(e, Anthropic);
+    }
+  }
+
+  if (response.stop_reason === 'refusal') throw new ReadError('refused', 'Claude отказался читать это фото.');
+  const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  try {
+    return readObject(text);
+  } catch {
+    throw new ReadError('format', 'Claude ответил не по форме. Сними этикетку ещё раз.');
+  }
+}
+
+/** Check that a key works without spending anything: ask for the model's description. */
+export async function checkKey(apiKey, model) {
+  const Anthropic = await loadSdk();
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: 15000 });
+  try {
+    await client.models.retrieve(model);
+    return true;
+  } catch (e) {
+    throw toReadError(e, Anthropic);
+  }
+}
+
+// ---------- on-device reading ----------
+
+let workerPromise = null;
+let chain = Promise.resolve();
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.crossOrigin = 'anonymous';
+    s.onload = resolve;
+    s.onerror = () => {
+      s.remove();
+      reject(new Error('script failed: ' + src));
+    };
+    document.head.append(s);
+  });
+}
+
+function getWorker() {
+  if (!workerPromise) {
+    workerPromise = (async () => {
+      if (!window.Tesseract) await loadScript(TESSERACT_URL);
+      const worker = await window.Tesseract.createWorker('pol', 1);
+      await worker.setParameters({ preserve_interword_spaces: '1' });
+      return worker;
+    })().catch(() => {
+      workerPromise = null;
+      throw new ReadError('network', 'Чтение на телефоне ещё не скачано, а связи нет.');
+    });
+  }
+  return workerPromise;
+}
+
+/**
+ * Read all text on the photo.
+ * mode 'auto' lets the reader find the text blocks itself (a whole label with codes and boxes),
+ * mode 'sparse' looks for scattered lines anywhere in the frame, mode 'block' reads the frame as one column.
+ * box, skew - where the label is and how it is tilted, as findLabel() reports them;
+ * scale enlarges the picture, quarter turns it by that many right angles. See prep.js.
+ */
+export function localOcr(canvas, { mode = 'auto', box = null, scale = 1, skew = 0, quarter = 0 } = {}) {
+  const job = async () => {
+    const worker = await getWorker();
+    await worker.setParameters({ tessedit_pageseg_mode: mode === 'sparse' ? '11' : mode === 'block' ? '6' : '3' });
+    const { data } = await worker.recognize(prepare(canvas, { box, scale, skew, quarter }));
+    return data.text || '';
+  };
+  const p = chain.then(job, job);
+  chain = p.catch(() => {});
+  return p;
+}
+
+/** Download and start the on-device reader ahead of time, so it also works later without signal. */
+export function warmLocalOcr() {
+  return getWorker().then(() => true, () => false);
+}
