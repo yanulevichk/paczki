@@ -2,7 +2,8 @@
 // Two inputs are supported: raw OCR text (on-device reading) and structured fields (Claude).
 import { fold, editDistance, maxErr, parseHouse } from './addressdb.js';
 
-const POSTCODE = /(?<!\d)(\d{2})\s?[-–—~._]\s?(\d{3})(?!\d)/g;
+// Written without lookbehind on purpose: an older iPhone cannot parse one, and then nothing starts at all.
+const POSTCODE = /(?:^|[^\d])(\d{2})\s?[-–—~._]\s?(\d{3})(?!\d)/g;
 const STREET_MARK = new Set(['UL', 'ULICA', 'AL', 'ALEJA', 'ALEJE', 'PL', 'PLAC', 'OS']);
 const RECIPIENT = ['ODBIORCA', 'ADRESAT', 'RECEIVER', 'DOSTAWA'];
 const SENDER = ['NADAWCA', 'SENDER', 'ZWROT'];
@@ -118,8 +119,8 @@ export function decide(candidates) {
  * GLS prints a 12-digit parcel number; longer runs are barcodes, shorter ones customer and reference numbers.
  */
 export function findParcelCode(text) {
-  const m = fold(text).match(/(?<![A-Z0-9])\d{12}(?![A-Z0-9])/);
-  return m ? m[0] : '';
+  const m = fold(text).match(/(?:^|[^A-Z0-9])(\d{12})(?![A-Z0-9])/);
+  return m ? m[1] : '';
 }
 
 /**

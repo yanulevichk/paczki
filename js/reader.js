@@ -10,7 +10,7 @@ const RANK = { none: 0, number: 1, choose: 2, ok: 3 };
 const UPRIGHT = /ODB.ORCA|ADRESAT|TELEFON|KONTAKT|UWAGI|SEKCJA|TRACK/;
 // what any label has, whichever way up: a postcode, a long number
 const LABEL = /\d{2} ?[-–—] ?\d{3}(?!\d)|\d{9,}|NADAWCA|WARSZAWA/;
-const POSTCODE = /(?<!\d)(\d{2}) ?[-–—] ?(\d{3})(?!\d)/g;
+const POSTCODE = /(?:^|[^\d])(\d{2}) ?[-–—] ?(\d{3})(?!\d)/g; // no lookbehind: older iPhones cannot parse one
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
