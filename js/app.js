@@ -16,7 +16,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 4;
+const VERSION = 5;
 
 const $ = (id) => document.getElementById(id);
 // a number never parts from its word at a line break: "550 м", "5 пачек"
@@ -118,6 +118,9 @@ const place = (x) => {
 const NEAR = 400;
 const isFar = (lat, lon) => !db.isInside(lat, lon) && distToPolygon([lat, lon], db.polygon) > NEAR;
 const NOT_OURS = 'не из твоего района';
+/** Whose a parcel is: of the district ('home'), a house just beyond its outline ('edge'), not of it ('away'). */
+const sideOf = (p) => (p.far ? 'away' : p.out ? 'edge' : 'home');
+const SIDE = { home: 'Твой район', edge: 'У границы района', away: 'Не твой район' };
 // A house that nobody found: the parcel stands about where it is (p.rough says by what), so that it is on the map at all.
 const ROUGH = {
   near: 'метка примерная: у соседнего дома',
@@ -546,6 +549,7 @@ async function settle(job, res) {
   job.why = res.status === 'number' ? 'number' : best.pcBad ? 'postcode' : !best.entry ? (registry === 'offline' ? 'unchecked' : 'unknown') : best.sender ? 'sender' : 'rival';
   job.note = { number: 'Не вижу номер дома', postcode: 'Индекс не из этого района', unknown: 'Такого дома нет в базе', unchecked: 'Такого дома нет в базе', sender: 'Это адрес отправителя?', rival: 'Проверь адрес' }[job.why];
   signal('ask');
+  showStamp('edge', 'Уточни адрес', job.title + ': ' + job.note.charAt(0).toLowerCase() + job.note.slice(1), { icon: 'pen', go: () => openFix(job) });
 }
 
 // ---------- parcels that are not of the district ----------
@@ -798,7 +802,11 @@ function foreign(job, why) {
     home: 'Индекс твой, а такого дома не нашёл. Проверь адрес',
     doubt: 'Индекс твой, а дом вне района. Проверь адрес',
   }[why];
-  if (!again) signal('bad');
+  if (again) return;
+  signal('bad');
+  const fix = { icon: 'pen', go: () => openFix(job) };
+  if (why === 'home' || why === 'doubt') showStamp('edge', 'Проверь адрес', job.note.replace('. Проверь адрес', ''), fix);
+  else showStamp('away', SIDE.away, job.note.replace('Не из твоего района. ', ''), fix);
 }
 
 /** Is this stop the address that a label of another district names? */
@@ -818,11 +826,13 @@ function accept(job, spot, note = '') {
     job.note = `Эта пачка уже снята, номер ${twin.no}`;
     job.spot = spot;
     signal('ask');
+    showStamp('edge', 'Уже снята', label(twin), { icon: 'map', go: () => showParcel(twin) }, twin.no);
     return;
   }
   const p = addParcel({ ...spot, code: job.code });
   finish(job, p, note);
-  if (p.far) toast(`${label(p)}: ${NOT_OURS}. ` + (p.rough ? 'Метку поставил примерно.' : 'Метку на карту поставил.'));
+  // on the scan screen the stamp says it; elsewhere a line at the bottom does
+  if (p.far && tab !== 'scan') toast(`${label(p)}: ${NOT_OURS}. ` + (p.rough ? 'Метку поставил примерно.' : 'Метку на карту поставил.'));
 }
 
 function finish(job, p, note = '') {
@@ -833,13 +843,14 @@ function finish(job, p, note = '') {
   job.check = !!job.check && !job.moved;
   job.parcelId = p.id;
   job.title = label(p);
-  // a parcel known by its postcode alone has it in the title already
-  const pc = p.pc && p.n ? ', ' + pcText(p.pc) : '';
-  job.note = [`пачка ${p.no}`, p.far ? NOT_OURS + pc : '', p.st === 'run' ? 'сразу в рейс' : '', note, roughText(p) || (p.out && !p.far ? 'у границы района' : ''), noteOf(p) ? 'есть заметка' : ''].filter(Boolean).join(', ');
+  // The number of the parcel and whose it is are on its emblem. A parcel known by its postcode alone has it in the title already.
+  job.note = [p.far && p.pc && p.n ? pcText(p.pc) : '', p.st === 'run' ? 'сразу в рейс' : '', note, roughText(p), noteOf(p) ? 'есть заметка' : ''].filter(Boolean).join(', ');
   // the photo stays while the address may still have to be set right by it
   if (!job.rough && !job.check) job.thumb = '';
   // a stranger is worth a look at the screen even though it went onto the map by itself
   signal(p.far ? 'ask' : 'ok');
+  const side = sideOf(p);
+  showStamp(side, SIDE[side], label(p), { icon: 'map', go: () => showParcel(p) }, p.no);
 }
 
 function failed(job, note) {
@@ -847,6 +858,33 @@ function failed(job, note) {
   job.title = 'Адрес не прочитался';
   job.note = note;
   signal('bad');
+  if (job.mode !== 'check') showStamp('fail', job.title, note, jobs.includes(job) ? { icon: 'pen', go: () => openFix(job) } : null);
+}
+
+// ---------- the stamp ----------
+
+// What became of the label just read is said in large over the camera picture, where the eyes are: whose
+// the parcel is and its number. A tap on it opens the map at the parcel, or the question that is left.
+let stampTimer = 0;
+let stampGo = null;
+function showStamp(kind, big, small, tap = null, no = 0) {
+  const el = $('stamp');
+  el.className = 'stamp ' + kind;
+  fill(el, no ? h('span', { class: 'stamp-pin' }, String(no)) : null, h('span', { class: 'stamp-text' }, h('b', null, big), small ? h('small', null, small) : null), tap ? icon(tap.icon, 24) : null);
+  el.setAttribute('aria-label', [no ? `Пачка ${no}` : '', big, small, tap ? (tap.icon === 'map' ? 'Показать на карте' : 'Исправить') : ''].filter(Boolean).join('. '));
+  stampGo = tap ? tap.go : null;
+  el.hidden = false;
+  // every label gets its own entrance
+  el.style.animation = 'none';
+  void el.offsetWidth;
+  el.style.animation = '';
+  clearTimeout(stampTimer);
+  stampTimer = setTimeout(hideStamp, 7000);
+}
+function hideStamp() {
+  clearTimeout(stampTimer);
+  stampGo = null;
+  $('stamp').hidden = true;
 }
 
 /** "Проверяю рейс": does the parcel in front of the camera belong to the run? */
@@ -987,11 +1025,20 @@ function jobRow(job) {
   else if (job.state === 'fail') act = button('Вписать', () => openFix(job), true);
   else if (job.state === 'foreign') act = button('Решить', () => openFix(job));
   else if (job.state === 'dup') act = button('Решить', () => openFix(job));
+  // A parcel that is on the map wears its emblem: its number on the colour of its side. A tap on it opens the map there.
+  const p = job.state === 'ok' && job.parcelId ? state.parcels.find((x) => x.id === job.parcelId) || null : null;
+  const side = p ? sideOf(p) : '';
+  const toMap = p ? () => showParcel(p) : null;
   return h(
     'div',
     { class: 'job ' + job.state + (job.state === 'ok' && job.far ? ' stranger' : '') },
-    h('div', { class: 'job-mark' }, mark ? icon(mark, 22) : null),
-    h('div', { class: 'job-text' }, h('div', { class: 'job-title' }, job.title), job.note ? h('div', { class: 'job-note' }, job.note) : null),
+    p ? h('button', { class: 'job-pin ' + side, type: 'button', 'aria-label': `Пачка ${p.no}: ${SIDE[side]}. Показать на карте`, onclick: toMap }, String(p.no)) : h('div', { class: 'job-mark' }, mark ? icon(mark, 22) : null),
+    h(
+      'div',
+      { class: 'job-text' + (p ? ' tap' : ''), onclick: toMap },
+      h('div', { class: 'job-title' }, job.title),
+      p ? h('div', { class: 'job-note' }, h('span', { class: 'side ' + side }, SIDE[side]), job.note ? ' ' + job.note : null) : job.note ? h('div', { class: 'job-note' }, job.note) : null,
+    ),
     act,
   );
 }
@@ -1020,7 +1067,8 @@ function settled(job, p, note = '') {
   finish(job, p, note);
   closeSheet();
   commit();
-  toast((moved ? `Пачка ${p.no} теперь тут: ` : 'Добавил: ') + label(p) + (p.far ? `. Пачка ${NOT_OURS}.` : '') + (p.rough ? ' Метка примерная.' : ''), 'good');
+  // on the scan screen the stamp has said it already
+  if (moved || tab !== 'scan') toast((moved ? `Пачка ${p.no} теперь тут: ` : 'Добавил: ') + label(p) + (p.far ? `. Пачка ${NOT_OURS}.` : '') + (p.rough ? ' Метка примерная.' : ''), 'good');
   // a stop of the run that has moved: the road is drawn anew, the order of the stops stays
   if (moved && p.st === 'run') reroute({ keep: true });
 }
@@ -1319,6 +1367,31 @@ function showHouse(street, num, spot, { move = true } = {}) {
   renderMap();
 }
 
+/** Open the map at a parcel and ring its mark for a few seconds: where did the label just read go? */
+let flash = null; // { lat, lon }
+let flashTimer = 0;
+function showParcel(p) {
+  if (!p) return;
+  hideStamp();
+  flash = { lat: p.lat, lon: p.lon };
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => {
+    flash = null;
+    if (tab === 'map') drawPins();
+  }, 7000);
+  found = null;
+  fitted = true; // the map opens at this parcel, not on the whole district
+  if (tab !== 'map') setTab('map');
+  else renderMap();
+  if (!map) return;
+  // a mark that stands for a whole postcode or town is looked at from higher up
+  const zoom = p.rough === 'pc' || p.rough === 'town' ? 14.5 : 17.5;
+  requestAnimationFrame(() => {
+    map.invalidateSize();
+    map.setView([p.lat, p.lon], zoom, { animate: false });
+  });
+}
+
 /** "Найти дом": type a street and a number, see the house on the map. */
 function openFind() {
   const input = h('input', { class: 'input', id: 'find-input', type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search', placeholder: 'например, Sielecka 10' });
@@ -1519,13 +1592,28 @@ function drawPins() {
     L.marker(found.ring, { icon: L.divIcon({ className: 'pin-box', html: h('div', { class: 'found-ring' }), iconSize: [58, 58], iconAnchor: [29, 29] }), interactive: false, keyboard: false, zIndexOffset: -1000 }).addTo(pinLayer);
   }
 
+  if (flash) {
+    // the ring goes round the mark, which stands on its tail above the house
+    L.marker([flash.lat, flash.lon], { icon: L.divIcon({ className: 'pin-box', html: h('div', { class: 'found-ring' }), iconSize: [64, 64], iconAnchor: [32, 32 + TAIL + LIFT + 14] }), interactive: false, keyboard: false, zIndexOffset: -900 }).addTo(pinLayer);
+  }
+
   const shown = pick ? pick.variants[pick.i] : null;
   const order = new Map(shown ? shown.stops.map((s, i) => [s.key, i + 1]) : []);
+  // Every mark of the heap carries the number of its parcel, which is the order the parcels were added in.
+  // The one added last stands out, as long as it still lies in the heap.
+  const newest = state.parcels.reduce((a, p) => (!a || p.no > a.no ? p : a), null);
+  const lastNo = !shown && newest && newest.st === 'pool' ? newest.no : 0;
   for (const s of groupStops(poolParcels())) {
     const n = order.get(s.key);
-    if (n) pin(s, ['pick'], String(n), 32, 600 + n);
-    // "≈": the parcel stands only about where its house is
-    else pin(s, shown ? ['pool', 'faded'] : ['pool'], (s.rough ? '≈' : '') + (s.count > 1 ? String(s.count) : ''), 28, 0);
+    if (n) {
+      pin(s, ['pick'], String(n), 32, 600 + n);
+      continue;
+    }
+    const no = Math.max(...s.parcels.map((p) => p.no));
+    // "≈": the parcel stands only about where its house is; "×2": two parcels for this house, the number is of the later one
+    const text = (s.rough ? '≈' : '') + no;
+    const kinds = ['pool', ...(shown ? ['faded'] : []), ...(no === lastNo ? ['last'] : []), ...(text.length > 2 ? ['long'] : [])];
+    pin(s, kinds, [text, s.count > 1 ? h('i', { class: 'pin-n' }, '×' + s.count) : null], 28, no === lastNo ? 500 : 0);
   }
   const stops = runStops();
   const next = stops.find((s) => !s.done);
@@ -2308,6 +2396,11 @@ function bind() {
   $('settings-btn').addEventListener('click', openSettings);
   $('heap-btn').addEventListener('click', () => setTab('map'));
   $('engine-chip').addEventListener('click', openSettings);
+  $('stamp').addEventListener('click', () => {
+    const go = stampGo;
+    hideStamp();
+    if (go) go();
+  });
   $('shutter').addEventListener('click', shoot);
   $('torch-btn').addEventListener('click', toggleTorch);
   $('type-btn').addEventListener('click', () => openFix(null));
