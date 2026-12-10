@@ -31,22 +31,35 @@ export function fill(el, ...kids) {
   return el;
 }
 
-// Icons are drawn with square ends and mitred corners to sit next to the thick rules of the interface.
+// One family of icons: a 24 unit grid, a 2 unit line with round ends.
 const ICONS = {
-  settings: '<path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><path d="M12 4h6v6h-6zM6 14h6v6H6z"/>',
-  torch: '<path d="M13 2 5 13h6l-1 9 8-11h-6z"/>',
-  locate: '<circle cx="12" cy="12" r="5"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/>',
-  frame: '<path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/>',
-  close: '<path d="M5 5l14 14M19 5 5 19"/>',
-  check: '<path d="M4 12.5 9.5 18 20 6.5"/>',
-  ask: '<path d="M8 8.5a4 4 0 1 1 5.6 3.7c-1 .5-1.6 1.2-1.6 2.3v.5M12 19v.6"/>',
-  cross: '<path d="M6 6l12 12M18 6 6 18"/>',
-  twice: '<path d="M4 8h11v11H4z"/><path d="M9 8V4h11v11h-5"/>',
+  settings: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/>',
+  torch: '<path d="M13 2.5 5 13.5h6l-1 8 8-11h-6z"/>',
+  locate: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+  frame: '<path d="M9.500 4h5M9.500 20h5M4 9.500v5M20 9.500v5"/><path d="M4 6.500V6a2 2 0 0 1 2-2h.5M17.500 4h.5a2 2 0 0 1 2 2v.5M20 17.500v.5a2 2 0 0 1-2 2h-.5M6.500 20H6a2 2 0 0 1-2-2v-.5"/><circle cx="12" cy="12" r="1.600" fill="currentColor"/>',
+  scan: '<path d="M4 8.500V7a3 3 0 0 1 3-3h1.500M15.500 4H17a3 3 0 0 1 3 3v1.500M20 15.500V17a3 3 0 0 1-3 3h-1.500M8.500 20H7a3 3 0 0 1-3-3v-1.500"/><path d="M7.500 12h9"/>',
+  layers: '<path d="M12 4 3.5 8.5 12 13l8.5-4.5z"/><path d="M3.5 13 12 17.5 20.500 13"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  ask: '<path d="M9 9.2a3 3 0 1 1 4.7 2.5c-1 .7-1.7 1.3-1.7 2.5"/><path d="M12 17.8v.2"/>',
+  cross: '<path d="m6.500 6.500 11 11M17.500 6.500l-11 11"/>',
+  twice: '<rect x="8.5" y="8.5" width="11.500" height="11.500" rx="2.500"/><path d="M15.500 8.500V6.500A2.500 2.500 0 0 0 13 4H6.500A2.500 2.500 0 0 0 4 6.500V13a2.500 2.500 0 0 0 2.500 2.500h2"/>',
+  camera: '<path d="M4 9a2.500 2.500 0 0 1 2.500-2.500h1.300l1.100-1.700a1.200 1.200 0 0 1 1-.6h4.200a1.200 1.200 0 0 1 1 .6l1.100 1.700h1.300A2.500 2.500 0 0 1 20 9v7.500A2.500 2.500 0 0 1 17.500 19h-11A2.500 2.500 0 0 1 4 16.500z"/><circle cx="12" cy="12.700" r="3.200"/>',
+  map: '<path d="M9 4.500 4 6.500v13l5-2 6 2 5-2v-13l-5 2z"/><path d="M9 4.500v13M15 6.500v13"/>',
+  route: '<circle cx="6" cy="18" r="2.300"/><circle cx="18" cy="6" r="2.300"/><path d="M8.300 18H14a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h5.700"/>',
+  box: '<path d="M12 3.500 4.500 7.300v9.400L12 20.500l7.500-3.800V7.300z"/><path d="M4.500 7.300 12 11l7.500-3.700M12 11v9.500M8.200 5.400l7.600 3.800"/>',
+  key: '<circle cx="8" cy="15.500" r="3.500"/><path d="M10.500 13 19 4.500M15.500 8l2.500 2.500M18 5.500l2 2"/>',
+  nav: '<path d="M20 4 4 10.500l6.500 2.500L13 20z"/>',
+  pen: '<path d="m4 20 1-4L16 5l3 3L8 19z"/><path d="m14 7 3 3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  swap: '<path d="M8 20V5M8 5 4.500 8.500M8 5l3.500 3.500M16 4v15M16 19l-3.500-3.500M16 19l3.500-3.500"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.500 6h.01M4.500 12h.01M4.500 18h.01"/>',
 };
 
-export function icon(name, size = 26) {
+export function icon(name, size = 24) {
   const t = document.createElement('template');
-  t.innerHTML = `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
+  t.innerHTML = `<svg class="ico" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
   return t.content.firstChild;
 }
 
@@ -66,12 +79,8 @@ let before = null;
 export function openSheet({ title, body, closed }) {
   closeSheet();
   before = document.activeElement;
-  const sheet = h(
-    'div',
-    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-    h('div', { class: 'sheet-head' }, h('h2', null, title), h('button', { class: 'sq-btn', type: 'button', 'aria-label': 'Закрыть', onclick: () => closeSheet() }, icon('close'))),
-    h('div', { class: 'sheet-body' }, body),
-  );
+  const head = h('div', { class: 'sheet-head' }, h('h2', null, title), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Закрыть', onclick: () => closeSheet() }, icon('close', 22)));
+  const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' }, head, h('div', { class: 'sheet-body' }, body));
   wrap = h('div', { class: 'sheet-wrap' }, sheet);
   wrap.addEventListener('click', (e) => {
     if (e.target === wrap) closeSheet();
@@ -82,14 +91,45 @@ export function openSheet({ title, body, closed }) {
     const items = [...sheet.querySelectorAll('button, [href], input, select, textarea')].filter((x) => !x.disabled && x.offsetParent !== null);
     if (!items.length) return;
     const first = items[0], last = items[items.length - 1];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === sheet)) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   });
+  pullDown(sheet, head);
   onClose = closed || null;
   document.body.append(wrap);
   requestAnimationFrame(() => wrap && wrap.classList.add('on'));
-  sheet.querySelector('.sheet-head .sq-btn').focus({ preventScroll: true });
+  // the sheet itself takes the focus: the keyboard starts inside it, and no button gets a ring it did not earn
+  sheet.focus({ preventScroll: true });
   return sheet;
+}
+
+/** The sheet can be pulled down by its head to close it, as sheets on a phone usually can. */
+function pullDown(sheet, head) {
+  let from = null;
+  let by = 0;
+  head.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    from = e.clientY;
+    by = 0;
+    try {
+      head.setPointerCapture(e.pointerId);
+    } catch {}
+    sheet.style.transition = 'none';
+  });
+  head.addEventListener('pointermove', (e) => {
+    if (from == null) return;
+    by = Math.max(0, e.clientY - from);
+    sheet.style.transform = `translateY(${by}px)`;
+  });
+  const end = () => {
+    if (from == null) return;
+    from = null;
+    sheet.style.transition = '';
+    sheet.style.transform = '';
+    if (by > 90) closeSheet();
+  };
+  head.addEventListener('pointerup', end);
+  head.addEventListener('pointercancel', end);
 }
 
 export function closeSheet() {

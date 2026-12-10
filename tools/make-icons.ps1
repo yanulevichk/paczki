@@ -1,42 +1,54 @@
-# Draws the app icons: a white shipping label on black, with a routing box, an orange box and a barcode.
+# Draws the app icons: a parcel (a white box with a strip of tape) on the orange of a courier's vest.
 # usage: powershell -File tools\make-icons.ps1
 Add-Type -AssemblyName System.Drawing
 
 $outDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'icons'
 New-Item -ItemType Directory -Force $outDir | Out-Null
 
-function New-Icon([int]$size, [double]$fill, [string]$name) {
-    $bmp = New-Object System.Drawing.Bitmap($size, $size)
+# $radius: corner radius of the tile on a 100 unit grid, 0 for a square that the phone cuts to its own shape
+# $scale:  size of the box; smaller for a masked icon, whose edges may be cut away
+function New-Icon([int]$size, [double]$radius, [double]$scale, [string]$name) {
+    $bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
-    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
-    $black = [System.Drawing.Brushes]::Black
-    $white = [System.Drawing.Brushes]::White
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.Clear([System.Drawing.Color]::Transparent)
+
     $orange = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 106, 0))
-    $g.FillRectangle($black, 0, 0, $size, $size)
+    $top = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 255, 255))
+    $left = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 231, 212))
+    $right = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 205, 163))
+    $u = $size / 100.0
 
-    # the drawing is laid out on a 100 x 100 grid, centred, and scaled by $fill
-    $u = $size * $fill / 100.0
-    $ox = ($size - 100 * $u) / 2.0
-    $oy = ($size - 100 * $u) / 2.0
-    $box = { param($brush, $x, $y, $w, $h) $g.FillRectangle($brush, [single]($ox + $x * $u), [single]($oy + $y * $u), [single]($w * $u), [single]($h * $u)) }
-
-    & $box $white 18 6 64 88          # the label
-    & $box $black 24 12 26 16         # routing box
-    & $box $orange 53 12 23 16        # the run
-    & $box $black 24 34 52 4          # address lines
-    & $box $black 24 42 38 4
-    & $box $orange 24 52 16 16        # the stop
-    & $box $black 44 52 32 4
-    & $box $black 44 60 24 4
-    $x = 24                           # barcode: bars and gaps in turn
-    $bar = $true
-    foreach ($w in 3, 1, 2, 1, 4, 1, 1, 2, 3, 1, 2, 4, 1, 2, 1, 3, 2, 1, 4, 1, 2, 2, 3, 1, 1, 2) {
-        if ($x + $w -gt 76) { break }
-        if ($bar) { & $box $black $x 74 $w 14 }
-        $bar = -not $bar
-        $x += $w
+    if ($radius -gt 0) {
+        $d = [single](2 * $radius * $u)
+        $far = [single]($size - $d)
+        $tile = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $tile.AddArc([single]0, [single]0, $d, $d, 180, 90)
+        $tile.AddArc($far, [single]0, $d, $d, 270, 90)
+        $tile.AddArc($far, $far, $d, $d, 0, 90)
+        $tile.AddArc([single]0, $far, $d, $d, 90, 90)
+        $tile.CloseFigure()
+        $g.FillPath($orange, $tile)
+        $tile.Dispose()
+    } else {
+        $g.FillRectangle($orange, 0, 0, $size, $size)
     }
+
+    # the box is laid out on a 100 x 100 grid and scaled about the middle of the icon
+    function Fill-Shape($brush, [double[]]$xy) {
+        $pts = New-Object 'System.Drawing.PointF[]' ($xy.Length / 2)
+        for ($i = 0; $i -lt $xy.Length; $i += 2) {
+            $x = $size / 2.0 + ($xy[$i] - 50) * $u * $scale
+            $y = $size / 2.0 + ($xy[$i + 1] - 50) * $u * $scale
+            $pts[$i / 2] = New-Object System.Drawing.PointF([single]$x, [single]$y)
+        }
+        $g.FillPolygon($brush, $pts)
+    }
+    Fill-Shape $left @(23, 34.5, 50, 50, 50, 81, 23, 65.5)                                   # the side in half shade
+    Fill-Shape $right @(77, 34.5, 50, 50, 50, 81, 77, 65.5)                                  # the side in shade
+    Fill-Shape $top @(50, 19, 77, 34.5, 50, 50, 23, 34.5)                                    # the lid
+    Fill-Shape $orange @(60.3, 24.9, 66.7, 28.6, 39.7, 44.1, 39.7, 56.6, 33.3, 52.9, 33.3, 40.4)  # tape over the edge
 
     $g.Dispose()
     $path = Join-Path $outDir $name
@@ -45,6 +57,7 @@ function New-Icon([int]$size, [double]$fill, [string]$name) {
     "{0}  {1} bytes" -f $name, (Get-Item $path).Length
 }
 
-New-Icon 192 1.0 'icon-192.png'
-New-Icon 512 1.0 'icon-512.png'
-New-Icon 512 0.72 'icon-maskable-512.png'   # the same drawing inside the safe zone of a masked icon
+New-Icon 192 23 1.0 'icon-192.png'
+New-Icon 512 23 1.0 'icon-512.png'
+New-Icon 512 0 0.84 'icon-maskable-512.png'   # the box stays inside the safe zone of a masked icon
+New-Icon 180 0 1.0 'apple-touch-icon.png'     # an iPhone rounds the corners itself and wants no transparency

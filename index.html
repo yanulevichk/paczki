@@ -3,26 +3,53 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#ffffff">
 <meta name="description" content="Снимай этикетки пачек, смотри их на карте района и бери те, что лежат ближе всего друг к другу.">
 <title>Пачки Sielce</title>
+<script>
+// light or dark is chosen before the first paint, so the screen does not blink white at night
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('paczki.theme'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  if (t === 'dark') document.querySelector('meta[name="theme-color"]').content = '#161a21';
+})();
+</script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Пачки">
 <link rel="preload" href="fonts/sofia-sans-condensed-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 <link rel="stylesheet" href="styles.css">
+<!-- every module is asked for at once, not one after another as the imports are read: on a weak signal that is one wait, not five -->
+<link rel="modulepreload" href="js/app.js">
+<link rel="modulepreload" href="js/ui.js">
+<link rel="modulepreload" href="js/addressdb.js">
+<link rel="modulepreload" href="js/matcher.js">
+<link rel="modulepreload" href="js/reader.js">
+<link rel="modulepreload" href="js/planner.js">
+<link rel="modulepreload" href="js/geo.js">
+<link rel="modulepreload" href="js/store.js">
+<link rel="modulepreload" href="js/ocr.js">
+<link rel="modulepreload" href="js/prep.js">
+<link rel="modulepreload" href="js/services.js">
+<link rel="modulepreload" href="js/plan.js">
+<link rel="modulepreload" href="js/doors.js">
+<link rel="modulepreload" href="js/sound.js">
 </head>
 <body>
 <div id="app" data-tab="scan">
   <header class="top">
-    <span class="brand">Пачки</span>
-    <span class="district" id="district"></span>
-    <span class="count"><small>в куче</small><b id="count">0</b></span>
-    <button class="top-btn" id="settings-btn" type="button" aria-label="Настройки"></button>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 100 100" width="34" height="34" aria-hidden="true" focusable="false"><rect width="100" height="100" rx="26" fill="#ff6a00"/><path d="M50 19 77 34.500 50 50 23 34.500z" fill="#fff"/><path d="M23 34.500 50 50v31L23 65.500z" fill="#ffe7d4"/><path d="M77 34.500 50 50v31l27-15.500z" fill="#ffcda3"/><path d="M60.300 24.900 66.700 28.600 39.700 44.100v12.500l-6.400-3.700V40.400z" fill="#ff6a00"/></svg>
+      <div class="brand-text"><b>Пачки</b><span id="district"></span></div>
+    </div>
+    <button class="heap" id="heap-btn" type="button" aria-label="Пачек в куче. Открыть карту"><i aria-hidden="true"></i><b id="count">0</b><span>в куче</span></button>
+    <button class="icon-btn" id="settings-btn" type="button" aria-label="Настройки"></button>
   </header>
 
   <main>
@@ -34,24 +61,28 @@
         <p class="finder-msg" id="finder-msg" hidden></p>
         <div class="verdict" id="verdict" role="status" hidden></div>
         <button class="chip" id="engine-chip" type="button"></button>
-        <button class="sq-btn" id="torch-btn" type="button" aria-label="Фонарик" aria-pressed="false" hidden></button>
-        <button class="sq-btn wide" id="type-btn" type="button">Вписать адрес</button>
+        <button class="glass round" id="torch-btn" type="button" aria-label="Фонарик" aria-pressed="false" hidden></button>
+        <button class="glass" id="type-btn" type="button"><span>Вписать адрес</span></button>
       </div>
       <div class="feed" id="feed" aria-live="polite" data-empty="Наведи камеру на этикетку так, чтобы адрес получателя попал в кадр, и нажми кнопку."></div>
-      <div class="mode" id="mode" role="group" aria-label="Что делать со снятой этикеткой" hidden>
-        <button type="button" data-mode="add" aria-pressed="true">Добавляю пачки</button>
-        <button type="button" data-mode="check" aria-pressed="false">Проверяю рейс</button>
+      <div class="scan-foot">
+        <div class="seg" id="mode" role="group" aria-label="Что делать со снятой этикеткой" hidden>
+          <button type="button" data-mode="add" aria-pressed="true">Добавляю пачки</button>
+          <button type="button" data-mode="check" aria-pressed="false">Проверяю рейс</button>
+        </div>
+        <button class="shutter" id="shutter" type="button"><span id="shutter-text">Снять этикетку</span></button>
       </div>
-      <button class="shutter" id="shutter" type="button">Снять этикетку</button>
       <input type="file" id="file" accept="image/*" capture="environment" hidden>
     </section>
 
     <section class="screen" id="screen-map" aria-label="Карта района" hidden>
       <div class="map-wrap">
         <div id="map"></div>
+        <button class="map-search" id="find-btn" type="button"><span>Найти дом</span></button>
         <div class="map-tools">
-          <button class="sq-btn" id="locate-btn" type="button" aria-label="Показать, где я"></button>
-          <button class="sq-btn" id="fit-btn" type="button" aria-label="Показать весь район"></button>
+          <button class="fab" id="locate-btn" type="button" aria-label="Показать, где я"></button>
+          <button class="fab" id="fit-btn" type="button" aria-label="Показать весь район"></button>
+          <button class="fab" id="layer-btn" type="button" aria-label="Обычная карта вместо схемы" aria-pressed="false"></button>
         </div>
         <div class="aim" id="aim" aria-hidden="true" hidden></div>
       </div>
@@ -64,9 +95,9 @@
   </main>
 
   <nav class="tabs" aria-label="Разделы">
-    <button type="button" data-tab="scan" aria-current="page">Скан</button>
-    <button type="button" data-tab="map">Карта</button>
-    <button type="button" data-tab="run">Рейс<span id="tab-run-n"></span></button>
+    <button type="button" data-tab="scan" aria-current="page"><span class="tab-text">Скан</span></button>
+    <button type="button" data-tab="map"><span class="tab-text">Карта</span></button>
+    <button type="button" data-tab="run"><span class="tab-text">Рейс</span><span class="tab-n" id="tab-run-n"></span></button>
   </nav>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

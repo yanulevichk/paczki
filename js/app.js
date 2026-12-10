@@ -8,6 +8,9 @@ import { dist, distToPolygon, bounds } from './geo.js';
 import { store } from './store.js';
 import { aiRead, checkKey, warmLocalOcr, MODELS } from './ocr.js';
 import { registryFind, roadMatrix, roadLegs } from './services.js';
+import { Plan, planLayer, labelFonts } from './plan.js';
+import { doorFor, doorName } from './doors.js';
+import { play, wakeSound, setSound } from './sound.js';
 import { h, fill, icon, openSheet, closeSheet, ask, toast, plural } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -17,16 +20,83 @@ const packs = (n) => `${n}${NB}${plural(n, ['пачка', 'пачки', 'пач�
 const addrs = (n) => `${n}${NB}${plural(n, ['адрес', 'адреса', 'адресов'])}`;
 const onAddrs = (n) => `${n}${NB}${n % 10 === 1 && n % 100 !== 11 ? 'адресе' : 'адресах'}`;
 const far = (m) => (m < 950 ? `${Math.max(10, Math.round(m / 10) * 10)}${NB}м` : `${(m / 1000).toFixed(1).replace('.', ',')}${NB}км`);
-const buzz = (pattern) => {
+
+// What happened is told to the hand and to the ear, so the eyes can stay on the parcels.
+const BUZZ = { shot: 25, ok: 40, ask: [60, 50, 60], bad: [90, 60, 90], take: 120, leave: [80, 60, 80, 60, 80], done: 30 };
+function signal(kind) {
   try {
     // before the first tap the browser refuses to vibrate and complains in the console
-    if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(pattern);
+    if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(BUZZ[kind]);
   } catch {}
-};
+  if (kind !== 'shot') play(kind);
+}
 
 let db = null;
 let state = null;
 let tab = '';
+
+// ---------- look ----------
+
+const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+/** Light or dark: as the setting says, or as the phone itself is set. */
+function applyTheme() {
+  const want = state.settings.theme;
+  const name = want === 'light' || want === 'dark' ? want : darkQuery && darkQuery.matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = name;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = name === 'dark' ? '#161a21' : '#ffffff';
+  store.saveTheme(want);
+  paintMap();
+}
+
+// ---------- notes ----------
+
+/** The courier's own note for a house: door code, entrance, floor. It outlives the parcels. */
+const noteKey = (x) => (x.s ?? x.street) + '|' + (x.n ?? x.num ?? '');
+const noteOf = (x) => state.notes[noteKey(x)] || '';
+
+function openNote(where, after) {
+  const key = noteKey(where);
+  const had = state.notes[key] || '';
+  const input = h('textarea', { class: 'input', id: 'note-input', rows: '3', maxlength: '240', autocapitalize: 'sentences', placeholder: 'Код домофона, подъезд, этаж, куда положить' });
+  input.value = had;
+  const save = (text) => {
+    const v = text.trim();
+    if (v) state.notes[key] = v;
+    else delete state.notes[key];
+    closeSheet();
+    commit();
+    if (after) after();
+    toast(v ? 'Заметка сохранена' : 'Заметка удалена', v ? 'good' : '');
+  };
+  openSheet({
+    title: place(where),
+    body: [
+      h('div', { class: 'field' }, h('label', { for: 'note-input' }, 'Заметка к этому дому'), input),
+      h('p', { class: 'hint' }, 'Заметка хранится только в этом телефоне и появится снова, когда сюда придёт следующая пачка.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => save(input.value) }, 'Сохранить'), had ? h('button', { class: 'btn danger', type: 'button', onclick: () => save('') }, 'Удалить') : null),
+    ],
+  });
+  input.focus();
+}
+
+/** The note of a house as a button that opens it for editing; null when there is none. */
+const noteChip = (where, after) => {
+  const text = noteOf(where);
+  return text ? h('button', { class: 'note', type: 'button', 'aria-label': 'Заметка: ' + text + '. Изменить', onclick: () => openNote(where, after) }, icon('key', 20), h('span', null, text)) : null;
+};
+
+/** What the map knows about the entrances of a house: [[ref, flats, lat, lon], ...] or null. */
+const doorsOf = (where) => (plan && plan.flats[noteKey(where)]) || null;
+
+/** The entrances of a house as a row of small tags; the ones that lead to these flats are marked. */
+function doorTags(where, apts = []) {
+  const list = doorsOf(where);
+  if (!list) return null;
+  const mine = new Set(apts.map((a) => doorFor(list, a)).filter(Boolean).map((d) => d.ref + '|' + d.range));
+  return h('div', { class: 'doors', 'aria-label': 'Подъезды и квартиры' }, list.map((d) => h('span', { class: mine.has((d[0] || '') + '|' + d[1]) ? 'on' : null }, (d[0] ? `подъезд ${d[0]}: ` : '') + `кв. ${d[1]}`)));
+}
 
 // ---------- parcels ----------
 
@@ -111,7 +181,8 @@ function setTab(next) {
 
 function render() {
   $('count').textContent = poolParcels().length;
-  $('tab-run-n').textContent = state.run ? String(runStops().filter((s) => !s.done).length) : '';
+  // the badge counts the addresses still ahead; with none left it goes away
+  $('tab-run-n').textContent = String(runStops().filter((s) => !s.done).length || '');
   if (tab === 'scan') renderScan();
   if (tab === 'map') renderMap();
   if (tab === 'run') renderRun();
@@ -233,7 +304,7 @@ function shoot() {
   flash.classList.remove('on');
   void flash.offsetWidth;
   flash.classList.add('on');
-  buzz(25);
+  signal('shot');
   enqueue(canvas);
 }
 
@@ -350,7 +421,7 @@ async function settle(job, res) {
     job.guess = [r.street, r.building].filter(Boolean).join(' ');
     job.title = job.guess || `Индекс ${r.postcode}`;
     job.note = 'Не из твоего района' + (r.city ? ': ' + r.city : '');
-    buzz([90, 60, 90]);
+    signal('bad');
     return;
   }
   if (res.status === 'none') return failed(job, 'Сними ещё раз или впиши адрес руками');
@@ -359,7 +430,7 @@ async function settle(job, res) {
   job.title = place({ s: best.street.name, n: best.num || '' });
   job.why = res.status === 'number' ? 'number' : best.pcBad ? 'postcode' : !best.entry ? (registry === 'offline' ? 'unchecked' : 'unknown') : best.sender ? 'sender' : 'rival';
   job.note = { number: 'Не вижу номер дома', postcode: 'Индекс не из этого района', unknown: 'Такого дома нет в базе', unchecked: 'Такого дома нет в базе', sender: 'Это адрес отправителя?', rival: 'Проверь адрес' }[job.why];
-  buzz([60, 50, 60]);
+  signal('ask');
 }
 
 function accept(job, spot, note = '') {
@@ -369,7 +440,7 @@ function accept(job, spot, note = '') {
     job.title = label(twin);
     job.note = `Эта пачка уже снята, номер ${twin.no}`;
     job.spot = spot;
-    buzz([60, 50, 60]);
+    signal('ask');
     return;
   }
   finish(job, addParcel({ ...spot, code: job.code }), note);
@@ -379,16 +450,16 @@ function finish(job, p, note = '') {
   job.state = 'ok';
   job.parcelId = p.id;
   job.title = label(p);
-  job.note = [`пачка ${p.no}`, p.st === 'run' ? 'сразу в рейс' : '', note, p.approx ? 'точка поставлена руками' : p.out ? 'у границы района' : ''].filter(Boolean).join(', ');
+  job.note = [`пачка ${p.no}`, p.st === 'run' ? 'сразу в рейс' : '', note, p.approx ? 'точка поставлена руками' : p.out ? 'у границы района' : '', noteOf(p) ? 'есть заметка' : ''].filter(Boolean).join(', ');
   job.thumb = '';
-  buzz(40);
+  signal('ok');
 }
 
 function failed(job, note) {
   job.state = 'fail';
   job.title = 'Адрес не прочитался';
   job.note = note;
-  buzz([90, 60, 90]);
+  signal('bad');
 }
 
 /** "Проверяю рейс": does the parcel in front of the camera belong to the run? */
@@ -400,7 +471,7 @@ function verdict(job, res) {
     job.state = 'leave';
     job.title = 'Оставь';
     job.note = `${where} не из твоего района`;
-    buzz([80, 60, 80, 60, 80]);
+    signal('leave');
     showVerdict('leave', 'Оставь', job.note);
     return;
   }
@@ -415,13 +486,13 @@ function verdict(job, res) {
     job.state = 'take';
     job.title = `Бери, остановка ${stop.no}`;
     job.note = where;
-    buzz(120);
+    signal('take');
     showVerdict('take', 'Бери', `остановка ${stop.no}, ${where}`);
   } else {
     job.state = 'leave';
     job.title = 'Оставь';
     job.note = `${where} не в рейсе`;
-    buzz([80, 60, 80, 60, 80]);
+    signal('leave');
     showVerdict('leave', 'Оставь', `${where} не в рейсе`);
   }
 }
@@ -468,7 +539,7 @@ function renderFinder() {
   const caps = camState === 'live' && track && track.getCapabilities ? track.getCapabilities() : {};
   $('torch-btn').hidden = !caps.torch;
   const check = state.run && scanMode === 'check';
-  $('shutter').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : 'Открыть камеру';
+  $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : 'Открыть камеру';
   const chip = $('engine-chip');
   chip.textContent = aiOn() ? 'Читает Claude' : 'Читает телефон';
   chip.className = 'chip' + (aiOn() ? '' : ' off');
@@ -502,7 +573,7 @@ function jobRow(job) {
   return h(
     'div',
     { class: 'job ' + job.state },
-    h('div', { class: 'job-mark' }, mark ? icon(mark, 28) : null),
+    h('div', { class: 'job-mark' }, mark ? icon(mark, 22) : null),
     h('div', { class: 'job-text' }, h('div', { class: 'job-title' }, job.title), job.note ? h('div', { class: 'job-note' }, job.note) : null),
     act,
   );
@@ -527,7 +598,7 @@ function settled(job, p, note = '') {
   else {
     jobs.unshift({ id: ++jobSeq, state: 'ok', title: label(p), note: `пачка ${p.no}` + (p.st === 'run' ? ', сразу в рейс' : ''), parcelId: p.id, thumb: '', guess: '', options: [], code: '' });
     trimJobs();
-    buzz(40);
+    signal('ok');
   }
   closeSheet();
   commit();
@@ -663,18 +734,25 @@ let follow = false;
 let fitted = false;
 let pick = null; // { variants, i }: the groups proposed for "take N", one of them shown
 let placing = null; // { s, n, apt, job }: a point is being put on the map by hand
+let found = null; // { street, num, lat, lon }: a house picked on the map or through the search
+
+let plan = null; // the app's own drawing of the district, once data/map.json has arrived
+let planTiles = null;
+let osmTiles = null;
+let wash = null;
+let outline = null;
 
 function ensureMap() {
   if (map) return true;
   const L = window.L;
   if (!L) return false;
-  map = L.map('map', { zoomControl: false, attributionControl: false, zoomSnap: 0.5, minZoom: 11, maxZoom: 19 });
+  map = L.map('map', { zoomControl: false, attributionControl: false, zoomSnap: 0.5, minZoom: 11, maxZoom: 20 });
   L.control.attribution({ prefix: false, position: 'bottomleft' }).addAttribution('© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>').addTo(map);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: 'anonymous' }).addTo(map);
-  // everything outside the district is washed out, the outline is inked like a label frame
+  osmTiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, crossOrigin: 'anonymous', className: 'osm-tiles' });
+  // everything outside the district is dimmed, its outline is drawn in the colour of the run
   const world = [[85, -179], [85, 179], [-85, 179], [-85, -179]];
-  L.polygon([world, db.polygon], { stroke: false, fillColor: '#ffffff', fillOpacity: 0.66, interactive: false }).addTo(map);
-  L.polygon(db.polygon, { color: '#000000', weight: 4, fill: false, interactive: false, lineJoin: 'miter' }).addTo(map);
+  wash = L.polygon([world, db.polygon], { stroke: false, fillOpacity: 0.55, interactive: false }).addTo(map);
+  outline = L.polygon(db.polygon, { weight: 3, fill: false, interactive: false, dashArray: '2 7', lineCap: 'round' }).addTo(map);
   lineLayer = L.layerGroup().addTo(map);
   pinLayer = L.layerGroup().addTo(map);
   meLayer = L.layerGroup().addTo(map);
@@ -691,9 +769,149 @@ function ensureMap() {
     follow = false;
     toast('Не вижу, где ты. Разреши сайту геолокацию.', 'bad');
   });
-  map.on('zoomend', () => $('map').classList.toggle('far', map.getZoom() < 15.5));
+  // registered before the drawing is added to the map, so the drawing learns the kind of zoom step first
+  map.on('zoom', () => {
+    if (plan) plan.half = map.getZoom() % 1 !== 0;
+  });
+  map.on('zoomend', () => {
+    $('map').classList.toggle('far', map.getZoom() < 15.5);
+    if (planTiles && map.hasLayer(planTiles) && planTiles.stale()) repaintPlan();
+  });
+  map.on('moveend', syncBase);
+  // a touch on a house shows whose it is; a touch on empty ground lets the house go
+  map.on('click', (e) => {
+    if (placing || pick || !plan || map.getZoom() < 16) return;
+    // beside a house a fingertip is allowed to miss by its own width, whatever the zoom
+    const mpp = (40075016.686 * Math.cos((e.latlng.lat * Math.PI) / 180)) / (256 * 2 ** map.getZoom());
+    const hit = plan.houseAt(e.latlng.lat, e.latlng.lng, Math.max(10, 24 * mpp));
+    if (hit) showHouse(hit.street, hit.text, [hit.lat, hit.lon], { move: false });
+    else if (found) {
+      found = null;
+      renderMap();
+    }
+  });
   map.fitBounds(bounds(db.polygon), { padding: [14, 14] });
+  paintMap();
+  syncBase();
   return true;
+}
+
+/** Pick a house: ring it on the map and show in the panel what can be done with it. */
+function showHouse(street, num, spot, { move = true } = {}) {
+  const known = db.byName.get(street);
+  const entry = known && known.nums.get(num);
+  // where the parcels of this house are put, when the address base knows the house
+  const [lat, lon] = entry ? [entry.lat, entry.lon] : spot;
+  // the ring stays on the building that was touched: one address may be written on several buildings
+  found = { street, num, lat, lon, ring: spot, known: !!entry, out: entry ? !entry.inside : !db.isInside(lat, lon) };
+  pick = null;
+  if (tab !== 'map') setTab('map');
+  if (!map) return;
+  if (move) map.setView(spot, Math.max(map.getZoom(), 18));
+  renderMap();
+}
+
+/** "Найти дом": type a street and a number, see the house on the map. */
+function openFind() {
+  const input = h('input', { class: 'input', id: 'find-input', type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search', placeholder: 'например, Sielecka 10' });
+  const list = h('div', { class: 'opts' });
+  const refresh = () => {
+    const q = input.value.trim();
+    const rows = [];
+    for (const s of db.suggest(q, 8)) {
+      if (s.entry) {
+        const note = state.notes[s.street.name + '|' + s.num] || (s.entry.inside ? '' : 'у границы района');
+        rows.push(h('button', { class: 'opt', type: 'button', onclick: () => { closeSheet(); showHouse(s.street.name, s.num, [s.entry.lat, s.entry.lon]); } }, place({ s: s.street.name, n: s.num }), note ? h('small', null, note) : null));
+      } else {
+        const n = s.street.nums.size;
+        rows.push(h('button', { class: 'opt', type: 'button', onclick: () => { input.value = s.street.name + ' '; input.focus(); refresh(); } }, s.street.name, h('small', null, `${n}${NB}${plural(n, ['дом', 'дома', 'домов'])}, допиши номер`)));
+      }
+    }
+    if (!rows.length && q.length >= 3) rows.push(h('p', { class: 'hint' }, 'Такой улицы или дома в районе не вижу. Проверь буквы и номер.'));
+    fill(list, ...rows);
+  };
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const first = list.querySelector('button');
+    if (first) first.click();
+  });
+  openSheet({ title: 'Найти дом', body: [h('div', { class: 'field' }, h('label', { for: 'find-input' }, 'Улица и номер дома'), input), list, h('p', { class: 'hint' }, 'Польские буквы не обязательны: «stepinska 6» найдёт Stępińska 6/8.')] });
+  input.focus();
+}
+
+/** The button on the map that swaps the app's own drawing for ordinary map tiles and back. */
+function toggleLayer() {
+  if (!ensureMap()) return;
+  state.settings.map = state.settings.map === 'osm' ? 'plan' : 'osm';
+  store.save(state);
+  syncBase();
+  syncLayerBtn();
+  toast(state.settings.map === 'osm' ? 'Обычная карта OpenStreetMap' : 'Схема района с номерами домов');
+}
+
+function syncLayerBtn() {
+  $('layer-btn').setAttribute('aria-pressed', String(state.settings.map === 'osm'));
+}
+
+/**
+ * Which picture lies under the pins. The app's own drawing covers the district and a strip around it;
+ * ordinary map tiles are fetched only when the view leaves that strip or the drawing is switched off.
+ */
+function syncBase() {
+  if (!map) return;
+  const L = window.L;
+  const own = !!plan && state.settings.map !== 'osm';
+  if (own) plan.half = map.getZoom() % 1 !== 0;
+  if (own && !planTiles) planTiles = planLayer(L, plan, { zIndex: 2 });
+  const covered = own && map.getZoom() >= 13.5 && L.latLngBounds(plan.bounds).contains(map.getBounds());
+  const show = (layer, on) => {
+    if (!layer) return;
+    if (on && !map.hasLayer(layer)) layer.addTo(map);
+    else if (!on && map.hasLayer(layer)) layer.remove();
+  };
+  show(osmTiles, !covered);
+  show(planTiles, own);
+}
+
+/** Colours of the map follow the theme of the app. */
+function paintMap() {
+  if (!map) return;
+  const dark = document.documentElement.dataset.theme === 'dark';
+  wash.setStyle({ fillColor: dark ? '#0c0f14' : '#eef1f5' });
+  outline.setStyle({ color: dark ? '#ff8a33' : '#ff6a00' });
+  if (plan) {
+    plan.setTheme(dark ? 'dark' : 'light');
+    repaintPlan();
+  }
+}
+
+/** Draw the tiles of the drawing afresh. (Leaflet's own redraw() loses the tiles at a half zoom step.) */
+function repaintPlan() {
+  if (!map || !planTiles || !map.hasLayer(planTiles)) return;
+  planTiles.remove();
+  planTiles.addTo(map);
+}
+
+async function loadPlan() {
+  try {
+    const res = await fetch('./data/map.json');
+    if (!res.ok) return;
+    plan = new Plan(await res.json(), { polygon: db.polygon });
+  } catch {
+    return;
+  }
+  await labelFonts();
+  paintMap();
+  syncBase();
+  // the lettering is measured with the face at hand: when a face of the family arrives later, measure again
+  if (document.fonts && document.fonts.addEventListener) {
+    document.fonts.addEventListener('loadingdone', (e) => {
+      if (![...(e.fontfaces || [])].some((f) => /Sofia/.test(f.family))) return;
+      plan.relabel();
+      repaintPlan();
+    });
+  }
 }
 
 function showMap() {
@@ -701,18 +919,23 @@ function showMap() {
     fill($('map'), h('p', { class: 'map-off' }, 'Карта не загрузилась: нет связи. Съёмка и список рейса работают и без неё.'));
     return;
   }
+  syncLayerBtn();
   requestAnimationFrame(() => {
     map.invalidateSize();
     if (!fitted) {
       fitted = true;
-      map.fitBounds(bounds(db.polygon), { padding: [14, 14] });
+      // a run under way is what the map is opened for; without one, the whole district with the heap on it
+      const left = runStops().filter((s) => !s.done);
+      if (left.length) fitStops(left);
+      else map.fitBounds(bounds(db.polygon), { padding: [14, 14] });
     }
   });
 }
 
 function fitStops(stops) {
   if (!map || !stops.length) return;
-  map.fitBounds(bounds(stops.map((s) => [s.lat, s.lon])), { padding: [56, 56], maxZoom: 17 });
+  // room is left for the pins themselves, the search field above and the round buttons on the right
+  map.fitBounds(bounds(stops.map((s) => [s.lat, s.lon])), { paddingTopLeft: [30, 104], paddingBottomRight: [74, 40], maxZoom: 17 });
 }
 
 function locate() {
@@ -750,29 +973,35 @@ function drawPins() {
   const L = window.L;
   pinLayer.clearLayers();
   lineLayer.clearLayers();
+  // A pin stands on its tail a little above the house: the number of the house stays readable under it.
+  const TAIL = 7, LIFT = 5;
   const pin = (stop, kinds, text, size, z) => {
     const el = h('div', { class: 'pin ' + kinds.map((k) => 'pin-' + k).join(' ') + (stop.approx ? ' pin-approx' : '') }, text);
-    const m = L.marker([stop.lat, stop.lon], { icon: L.divIcon({ className: 'pin-box', html: el, iconSize: [size, size], iconAnchor: [size / 2, size / 2] }), zIndexOffset: z, keyboard: false });
+    const m = L.marker([stop.lat, stop.lon], { icon: L.divIcon({ className: 'pin-box', html: el, iconSize: [size, size + TAIL], iconAnchor: [size / 2, size + TAIL + LIFT] }), zIndexOffset: z, keyboard: false });
     m.on('click', () => openStop(stop.key));
     m.addTo(pinLayer);
   };
-  const line = (points, dashed) => {
+  const line = (points, dotted) => {
     if (points.length < 2) return;
-    L.polyline(points, { color: '#000000', weight: 8, interactive: false, lineCap: 'butt', lineJoin: 'miter' }).addTo(lineLayer);
-    L.polyline(points, { color: '#ff6a00', weight: 4, interactive: false, lineCap: 'butt', lineJoin: 'miter', dashArray: dashed ? '10 8' : null }).addTo(lineLayer);
+    L.polyline(points, { className: 'route-case', weight: 9, interactive: false, lineCap: 'round', lineJoin: 'round' }).addTo(lineLayer);
+    L.polyline(points, { className: 'route-line', weight: 5, interactive: false, lineCap: 'round', lineJoin: 'round', dashArray: dotted ? '1 10' : null }).addTo(lineLayer);
   };
+
+  if (found) {
+    L.marker(found.ring, { icon: L.divIcon({ className: 'pin-box', html: h('div', { class: 'found-ring' }), iconSize: [58, 58], iconAnchor: [29, 29] }), interactive: false, keyboard: false, zIndexOffset: -1000 }).addTo(pinLayer);
+  }
 
   const shown = pick ? pick.variants[pick.i] : null;
   const order = new Map(shown ? shown.stops.map((s, i) => [s.key, i + 1]) : []);
   for (const s of groupStops(poolParcels())) {
     const n = order.get(s.key);
     if (n) pin(s, ['pick'], String(n), 32, 600 + n);
-    else pin(s, shown ? ['pool', 'faded'] : ['pool'], s.count > 1 ? String(s.count) : '', 30, 0);
+    else pin(s, shown ? ['pool', 'faded'] : ['pool'], s.count > 1 ? String(s.count) : '', 28, 0);
   }
   const stops = runStops();
   const next = stops.find((s) => !s.done);
   for (const s of stops) {
-    if (s.done) pin(s, ['done'], '', 22, 100);
+    if (s.done) pin(s, ['done'], icon('check', 14), 24, 100);
     else if (s === next) pin(s, ['run', 'next'], String(s.no), 44, 900);
     else pin(s, ['run'], String(s.no), 32, 800 - s.no); // the sooner the stop, the higher it lies in a pile of pins
   }
@@ -790,11 +1019,26 @@ function renderPanel() {
   $('aim').hidden = !placing;
   // do not rebuild the panel under the finger while the number of parcels is being typed
   const typing = document.activeElement && document.activeElement.classList.contains('want');
-  if (typing && !placing && !pick && !state.run) return;
+  if (typing && !placing && !pick && !found && !state.run) return;
+
+  if (found && !placing) {
+    const here = state.parcels.filter((p) => keyOf(p) === noteKey(found) && p.st !== 'done');
+    const again = () => renderMap();
+    const info = [found.known ? '' : 'этого дома нет в базе района', found.out ? 'дом за границей района' : '', here.length ? `здесь ${packs(here.length)}` + (here.some((p) => p.st === 'run') ? ' из рейса' : ' из кучи') : ''].filter(Boolean).join(', ');
+    fill(panel,
+      h('div', { class: 'panel-head' }, h('div', { class: 'panel-title' }, place(found)), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Закрыть', onclick: () => { found = null; renderMap(); } }, icon('close', 22))),
+      info ? h('p', { class: 'hint' }, info.charAt(0).toUpperCase() + info.slice(1)) : null,
+      doorTags(found, here.map((p) => p.apt)),
+      noteChip(found, again),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: addAtFound }, icon('plus', 20), 'Пачка сюда'), navLink(here.length ? { ...found, parcels: here } : found, 'Вести')),
+      noteOf(found) ? null : h('button', { class: 'link', type: 'button', onclick: () => openNote(found, again) }, 'Добавить заметку: код, подъезд, этаж'),
+    );
+    return;
+  }
 
   if (placing) {
     fill(panel, 
-      h('p', { class: 'lead' }, 'Подвинь карту так, чтобы крестик встал на дом: ', h('b', null, place(placing))),
+      h('p', { class: 'lead' }, 'Подвинь карту так, чтобы кружок встал на дом: ', h('b', null, place(placing))),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: placeHere }, 'Поставить здесь'), h('button', { class: 'btn', type: 'button', onclick: () => { placing = null; renderMap(); } }, 'Отмена')),
     );
     return;
@@ -817,7 +1061,8 @@ function renderPanel() {
     const stops = runStops();
     const left = stops.filter((s) => !s.done);
     fill(panel, 
-      h('p', { class: 'lead' }, left.length ? h('b', null, `Рейс идёт: осталось ${addrs(left.length)}`) : h('b', null, 'Всё отдано')),
+      h('p', { class: 'lead' }, left.length ? [h('b', null, `Рейс идёт: осталось ${addrs(left.length)}.`), ` Дальше ${place(left[0])}.`] : h('b', null, 'Всё отдано')),
+      left.length ? noteChip(left[0], () => renderMap()) : null,
       h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => setTab('run') }, 'Открыть рейс'), left.length ? navLink(left[0], `Вести к №${NB}${left[0].no}`) : null),
     );
     return;
@@ -863,8 +1108,20 @@ function renderPanel() {
       word,
     ),
     h('button', { class: 'btn primary wide', type: 'button', onclick: () => startPick() }, 'Подобрать ближайшие'),
-    h('p', { class: 'hint' }, `В куче ${packs(pool.length)} на ${onAddrs(groupStops(pool).length)}. Нажми на точку на карте, чтобы собрать пачки вокруг неё.`),
+    h('p', { class: 'hint' }, `В куче ${packs(pool.length)} на ${onAddrs(groupStops(pool).length)}. Нажми на пачку, чтобы собрать рейс вокруг неё, или на дом, чтобы увидеть его адрес.`),
   );
+}
+
+/** One more parcel for the house that is picked on the map: no photo, no typing. */
+function addAtFound() {
+  const { street, num, lat, lon, out } = found;
+  const p = addParcel({ s: street, n: num, lat, lon, out });
+  jobs.unshift({ id: ++jobSeq, state: 'ok', title: label(p), note: `пачка ${p.no}` + (p.st === 'run' ? ', сразу в рейс' : ''), parcelId: p.id, thumb: '', guess: '', options: [], code: '' });
+  trimJobs();
+  signal('ok');
+  commit();
+  toast(`Добавил: ${label(p)}`, 'good');
+  if (p.st === 'run') reroute({ keep: true });
 }
 
 function startPick(anchor = null) {
@@ -880,6 +1137,7 @@ function startPick(anchor = null) {
     return;
   }
   pick = { variants, i: 0 };
+  found = null;
   renderMap();
   fitStops(variants[0].stops);
 }
@@ -912,8 +1170,29 @@ function placeHere() {
   settled(job && jobs.includes(job) ? job : null, p);
 }
 
+/** ", подъезд 2" for a parcel whose flat the map can place behind an entrance; '' otherwise. */
+const doorText = (p) => {
+  const d = doorFor(doorsOf(p), p.apt);
+  return d ? ', ' + doorName(d) : '';
+};
+
+/** Where to lead: the entrance, when every parcel still to hand over here goes through the same known one. */
+function target(stop) {
+  const list = doorsOf(stop);
+  if (!list || !stop.parcels) return stop;
+  const doors = new Map();
+  for (const p of stop.parcels) {
+    if (p.st === 'done') continue;
+    const d = doorFor(list, p.apt);
+    if (!d) return stop;
+    doors.set(d.ref + '|' + d.range, d);
+  }
+  return doors.size === 1 ? [...doors.values()][0] : stop;
+}
+
 function navLink(stop, text = 'Вести') {
-  return h('a', { class: 'btn go', href: `https://www.google.com/maps/dir/?api=1&destination=${stop.lat.toFixed(6)},${stop.lon.toFixed(6)}&travelmode=driving`, target: '_blank', rel: 'noopener' }, text);
+  const to = target(stop);
+  return h('a', { class: 'btn go', href: `https://www.google.com/maps/dir/?api=1&destination=${to.lat.toFixed(6)},${to.lon.toFixed(6)}&travelmode=driving`, target: '_blank', rel: 'noopener' }, icon('nav', 20), text);
 }
 
 /** The sheet of one point on the map: what lies there and what can be done with it. */
@@ -934,12 +1213,15 @@ function openStop(key) {
         h(
           'div',
           { class: 'parcel' },
-          h('span', null, `Пачка ${p.no}` + (p.apt ? `, кв. ${p.apt}` : '') + (p.st === 'done' ? ', отдана' : '')),
+          h('span', null, `Пачка ${p.no}` + (p.apt ? `, кв. ${p.apt}` : '') + doorText(p) + (p.st === 'done' ? ', отдана' : '')),
           h('button', { class: 'job-act', type: 'button', onclick: () => { removeParcel(p.id); closeSheet(); commit(); toast(`Убрал: ${label(p)}`); } }, 'Убрать'),
         ),
       ),
     ),
   );
+  body.push(doorTags(stop, stop.parcels.map((p) => p.apt)));
+  // a note belongs to a house, so a point without a house number cannot carry one
+  if (stop.num) body.push(noteChip(stop, () => openStop(key)) || h('button', { class: 'link', type: 'button', onclick: () => openNote(stop, () => openStop(key)) }, 'Добавить заметку: код, подъезд, этаж'));
   if (inRun) {
     body.push(h('div', { class: 'row' }, navLink(stop), inRun.done ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); deliver(key, false); } }, 'Вернуть в рейс') : h('button', { class: 'btn primary', type: 'button', onclick: () => { closeSheet(); deliver(key, true); } }, 'Отдал')));
   } else if (!state.run) {
@@ -1030,7 +1312,7 @@ function hop(straight, seconds) {
 function deliver(key, yes) {
   for (const p of state.parcels) if (p.st !== 'pool' && keyOf(p) === key) p.st = yes ? 'done' : 'run';
   expanded = '';
-  buzz(30);
+  signal('done');
   commit();
   if (yes && tab === 'run') $('run').scrollTo({ top: 0 });
   if (yes && runStops().every((s) => s.done)) toast('Всё отдано. Заверши рейс и бери следующие пачки.', 'good');
@@ -1086,10 +1368,11 @@ function renderRun() {
   const box = $('run');
   if (!state.run) {
     const n = poolParcels().length;
-    fill(box, 
+    fill(box,
       h(
         'div',
         { class: 'empty' },
+        h('div', { class: 'empty-art' }, icon('route', 38)),
         h('h1', null, 'Рейса пока нет'),
         h('p', { class: 'lead' }, n ? `В куче ${packs(n)}. На карте выбери, сколько взять, и приложение соберёт те, что лежат ближе всего друг к другу.` : 'Сначала сними этикетки пачек. Потом на карте выбери, сколько взять, и приложение соберёт самые близкие друг к другу.'),
         h('button', { class: 'btn primary wide', type: 'button', onclick: () => setTab(n ? 'map' : 'scan') }, n ? 'Открыть карту' : 'Снимать этикетки'),
@@ -1103,31 +1386,63 @@ function renderRun() {
   const done = stops.filter((s) => s.done);
   const left = todo.reduce((n, s) => n + s.parcels.filter((p) => p.st !== 'done').length, 0);
   const way = state.run.meters ? ` Путь ${far(state.run.meters)}${state.run.road ? ' с учётом дорог' : ' по прямой'}.` : '';
+  const again = () => renderRun();
+  const meta = (s) => packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (s.approx ? '. Точка поставлена руками' : '');
+  const flats = (s) => s.parcels.map((p) => p.apt);
+  const addNote = (s) => h('button', { class: 'link', type: 'button', onclick: () => openNote(s, again) }, 'Добавить заметку: код, подъезд, этаж');
 
-  const item = (s, isNext) => {
-    const open = isNext || expanded === s.key;
-    const meta = packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '')).join(', ');
-    const main = [h('button', { class: 'stop-tap', type: 'button', 'aria-expanded': String(open), onclick: () => { expanded = expanded === s.key ? '' : s.key; renderRun(); } }, h('span', { class: 'stop-addr' }, place(s)), h('span', { class: 'stop-meta' }, meta + (s.approx ? ', точка поставлена руками' : '')))];
-    if (open && !s.done) {
-      main.push(h('div', { class: 'stop-act' }, navLink(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, 'Отдал')));
-      if (!isNext) main.push(h('button', { class: 'link', type: 'button', onclick: () => { expanded = ''; reroute({ first: s.key }); toast(`Начинаю с ${place(s)}`, 'good'); } }, 'Начать с этого адреса'));
+  // the stop to go to now: one large card with everything needed at the door
+  const hero = (s) =>
+    h(
+      'section',
+      { class: 'next', 'aria-label': 'Следующая остановка' },
+      h('div', { class: 'next-top' }, h('div', { class: 'next-no' }, String(s.no)), h('div', null, h('div', { class: 'next-addr' }, place(s)), h('div', { class: 'next-meta' }, meta(s)))),
+      doorTags(s, flats(s)),
+      s.num ? noteChip(s, again) : null,
+      h('div', { class: 'row' }, navLink(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
+      s.num && !noteOf(s) ? addNote(s) : null,
+    );
+
+  const item = (s) => {
+    const open = expanded === s.key;
+    const note = s.num ? noteOf(s) : '';
+    const main = [
+      h(
+        'button',
+        { class: 'stop-tap', type: 'button', 'aria-expanded': String(open), onclick: () => { expanded = open ? '' : s.key; renderRun(); } },
+        h('span', { class: 'stop-addr' }, place(s)),
+        h('span', { class: 'stop-meta' }, meta(s)),
+        note && !open ? h('span', { class: 'stop-key' }, icon('key', 16), note) : null,
+      ),
+    ];
+    if (open) {
+      main.push(doorTags(s, flats(s)));
+      if (s.num) main.push(noteChip(s, again) || addNote(s));
+      if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
+      else {
+        main.push(h('div', { class: 'stop-act' }, navLink(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')));
+        main.push(h('button', { class: 'link', type: 'button', onclick: () => { expanded = ''; reroute({ first: s.key }); toast(`Начинаю с ${place(s)}`, 'good'); } }, 'Начать с этого адреса'));
+      }
     }
-    if (open && s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
-    return h('li', { class: 'stop' + (isNext ? ' next' : '') + (s.done ? ' done' : '') }, h('div', { class: 'stop-no' }, s.done ? icon('check', 34) : String(s.no)), h('div', { class: 'stop-main' }, main));
+    return h('li', { class: 'stop' + (s.done ? ' done' : '') }, h('div', { class: 'stop-no' }, s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main));
   };
+  const tool = (ico, text, fn) => h('button', { class: 'tool', type: 'button', onclick: fn }, icon(ico, 18), text);
+  const share = stops.length ? Math.round((done.length / stops.length) * 100) : 0;
 
-  fill(box, 
+  fill(box,
     h(
       'div',
       { class: 'run-head' },
-      h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'),
-      h('p', { class: 'lead' }, todo.length ? `Осталось ${addrs(todo.length)}, ${packs(left)}.${way}` : `Отдано ${packs(runParcels().length)} на ${onAddrs(done.length)}.`),
-      todo.length > 1 ? h('div', { class: 'run-tools' }, h('button', { class: 'btn', type: 'button', onclick: fromMe }, 'От меня'), h('button', { class: 'btn', type: 'button', onclick: reverseRun }, 'Развернуть'), h('button', { class: 'btn', type: 'button', onclick: () => { setTab('map'); fitStops(todo); } }, 'На карте')) : null,
+      h('div', { class: 'run-top' }, h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'), h('span', { class: 'run-count' }, `отдано ${done.length} из ${stops.length}`)),
+      h('div', { class: 'bar' + (todo.length ? '' : ' full'), role: 'progressbar', 'aria-label': 'Сколько адресов отдано', 'aria-valuemin': '0', 'aria-valuemax': String(stops.length), 'aria-valuenow': String(done.length) }, h('i', { style: `width: ${share}%` })),
+      h('p', { class: 'hint' }, todo.length ? `Осталось ${addrs(todo.length)}, ${packs(left)}.${way}` : `Отдано ${packs(runParcels().length)} на ${onAddrs(done.length)}.`),
+      todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); })) : null,
       todo.length ? null : h('button', { class: 'btn go wide', type: 'button', onclick: finishRun }, 'Завершить рейс'),
     ),
-    h('ol', { class: 'stops' }, todo.map((s, i) => item(s, i === 0))),
+    todo.length ? hero(todo[0]) : null,
+    todo.length > 1 ? h('ol', { class: 'stops' }, todo.slice(1).map(item)) : null,
     done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
-    done.length ? h('ol', { class: 'stops' }, done.map((s) => item(s, false))) : null,
+    done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
     todo.length ? h('div', { class: 'run-foot' }, h('button', { class: 'btn danger wide', type: 'button', onclick: finishRun }, 'Завершить рейс')) : null,
   );
 }
@@ -1176,50 +1491,70 @@ function openSettings() {
     store.save(state);
   });
 
-  const seg = (current, items, set) => {
-    const box = h('div', { class: 'seg', role: 'group' });
+  const seg = (name, current, items, set) => {
+    const box = h('div', { class: 'seg', role: 'group', 'aria-label': name });
     const draw = (now) => fill(box, ...items.map(([value, text]) => h('button', { type: 'button', 'aria-pressed': String(value === now), onclick: () => { set(value); draw(value); } }, text)));
     draw(current);
     return box;
   };
+  const block = (title, ...kids) => h('div', { class: 'block' }, title ? h('h3', { class: 'block-title' }, title) : null, kids);
+  const toggle = (text, on, set) => h('label', { class: 'check' }, text, h('input', { type: 'checkbox', checked: on, onchange: (e) => set(e.target.checked) }));
 
   const streets = db.streets.length;
   const houses = db.streets.reduce((n, s) => n + s.nums.size, 0);
+  const noted = Object.keys(state.notes).length;
   const offline = h('p', { class: 'hint', role: 'status' }, 'Чтение на телефоне скачивается один раз, около 4 МБ, и потом работает без интернета.');
   const body = [
-    h(
-      'div',
-      { class: 'block' },
+    block(
+      'Вид',
+      seg('Тема', state.settings.theme, [['auto', 'Как в телефоне'], ['light', 'Светлая'], ['dark', 'Тёмная']], (v) => { state.settings.theme = v; store.save(state); applyTheme(); }),
+      seg('Карта', state.settings.map === 'osm' ? 'osm' : 'plan', [['plan', 'Схема с номерами домов'], ['osm', 'Обычная карта']], (v) => { state.settings.map = v; store.save(state); syncBase(); syncLayerBtn(); }),
+      h('p', { class: 'hint' }, 'Схема нарисована из данных OpenStreetMap и лежит в телефоне: на ней номер каждого дома, подъезды, шлагбаумы и проезды во дворах. Работает без интернета.'),
+    ),
+    block(
+      'Звук',
+      toggle('Сигнал при съёмке и проверке', state.settings.sound, (on) => {
+        state.settings.sound = on;
+        setSound(on);
+        store.save(state);
+        if (on) {
+          wakeSound();
+          setTimeout(() => play('ok'), 80);
+        }
+      }),
+      h('p', { class: 'hint' }, 'Короткий сигнал: пачка встала на карту. Двойной: посмотри на экран. В режиме «Проверяю рейс» по звуку слышно, брать пачку или оставить.'),
+    ),
+    block(
+      'Чтение этикеток',
       h('div', { class: 'field' }, h('label', { for: 'key-input' }, 'Ключ Claude API'), input),
       h('div', { class: 'row' }, saveKey, key ? dropKey : null),
       keyState,
       h('p', { class: 'hint' }, 'Ключ выдаёт Claude Console: platform.claude.com, раздел API keys. Там же стоит поставить лимит расходов. С ключом фото этикетки уходит в Anthropic, и адрес читается точно, даже рукописный.'),
-    ),
-    h('div', { class: 'block' }, h('div', { class: 'field' }, h('label', { for: 'model-select' }, 'Модель'), model), h('p', { class: 'hint' }, 'Одна этикетка на Opus 5.5 стоит один-два цента, сорок пачек выйдут дешевле доллара. Если Opus или Sonnet откажется читать фото, запрос сам перейдёт к запасной модели.')),
-    h(
-      'div',
-      { class: 'block' },
-      h('span', { class: 'label' }, 'Кто читает этикетки'),
-      seg(state.settings.engine, [['auto', 'Claude, если есть ключ'], ['local', 'Только телефон']], (v) => { state.settings.engine = v; store.save(state); render(); }),
+      h('div', { class: 'field' }, h('label', { for: 'model-select' }, 'Модель'), model),
+      h('p', { class: 'hint' }, 'Одна этикетка на Opus 5.5 стоит один-два цента, сорок пачек выйдут дешевле доллара. Если Opus или Sonnet откажется читать фото, запрос сам перейдёт к запасной модели.'),
+      seg('Кто читает этикетки', state.settings.engine, [['auto', 'Claude, если есть ключ'], ['local', 'Только телефон']], (v) => { state.settings.engine = v; store.save(state); render(); }),
       h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await warmLocalOcr()) ? 'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон'),
       offline,
     ),
-    h(
-      'div',
-      { class: 'block' },
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.settings.roads, onchange: (e) => { state.settings.roads = e.target.checked; store.save(state); } }), 'Считать порядок по дорогам'),
-      h('p', { class: 'hint' }, 'Порядок объезда считает открытый сервис маршрутов OSRM. Ему уходят только координаты домов, без имён и квартир. Без галочки порядок считается по прямой.'),
+    block(
+      'Маршрут',
+      toggle('Считать порядок по дорогам', state.settings.roads, (on) => { state.settings.roads = on; store.save(state); }),
+      h('p', { class: 'hint' }, 'Порядок объезда считает открытый сервис маршрутов OSRM. Ему уходят только координаты домов, без имён и квартир. Без этого порядок считается по прямой.'),
+    ),
+    block(
+      'Заметки к домам',
+      h('p', { class: 'hint' }, noted ? `Заметок: ${noted}. Они хранятся только в этом телефоне и остаются, когда пачки и рейс стёрты.` : 'Нажми на дом на карте или открой остановку и запиши код домофона, подъезд, этаж. Заметка покажется сама, когда на этот адрес придёт следующая пачка.'),
+      noted ? h('button', { class: 'btn danger', type: 'button', onclick: () => ask({ title: 'Стереть заметки', text: `Сотрутся заметки ко всем домам (${noted}). Вернуть их будет нельзя.`, yes: 'Стереть заметки', danger: true, then: () => { state.notes = {}; commit(); toast('Заметки стёрты'); } }) }, 'Стереть все заметки') : null,
     ),
   ];
   if (installEvent) {
-    body.push(h('div', { class: 'block' }, h('button', { class: 'btn primary wide', type: 'button', onclick: async () => { const ev = installEvent; installEvent = null; closeSheet(); ev.prompt(); } }, 'Поставить на главный экран')));
+    body.push(block('', h('button', { class: 'btn primary wide', type: 'button', onclick: async () => { const ev = installEvent; installEvent = null; closeSheet(); ev.prompt(); } }, 'Поставить на главный экран')));
   }
   body.push(
-    h(
-      'div',
-      { class: 'block' },
-      h('button', { class: 'btn danger wide', type: 'button', onclick: () => ask({ title: 'Стереть всё', text: `Сотрутся все пачки (${state.parcels.length}) и рейс. Ключ и настройки останутся.`, yes: 'Стереть пачки и рейс', danger: true, then: wipe }) }, 'Стереть все пачки и рейс'),
-      h('p', { class: 'hint' }, `Район ${db.name}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Адреса: © OpenStreetMap contributors (ODbL), недостающие дома ищутся в государственном реестре GUGiK. Пачки хранятся только в этом телефоне.`),
+    block(
+      '',
+      h('button', { class: 'btn danger wide', type: 'button', onclick: () => ask({ title: 'Стереть всё', text: `Сотрутся все пачки (${state.parcels.length}) и рейс. Ключ, настройки и заметки останутся.`, yes: 'Стереть пачки и рейс', danger: true, then: wipe }) }, 'Стереть все пачки и рейс'),
+      h('p', { class: 'hint' }, `Район ${db.name}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK. Пачки хранятся только в этом телефоне.`),
     ),
   );
   openSheet({ title: 'Настройки', body });
@@ -1232,6 +1567,7 @@ function wipe() {
   jobs = [];
   pick = null;
   placing = null;
+  found = null;
   scanMode = 'add';
   routeToken++;
   commit();
@@ -1242,15 +1578,25 @@ function wipe() {
 
 function bind() {
   $('settings-btn').append(icon('settings'));
-  $('torch-btn').append(icon('torch'));
+  $('torch-btn').append(icon('torch', 22));
+  $('type-btn').prepend(icon('pen', 20));
+  $('shutter').prepend(icon('camera', 28));
+  $('find-btn').prepend(icon('search', 20));
   $('locate-btn').append(icon('locate'));
   $('fit-btn').append(icon('frame'));
+  $('layer-btn').append(icon('layers'));
+  const tabIcons = { scan: 'scan', map: 'map', run: 'route' };
+  for (const b of document.querySelectorAll('.tabs button')) b.prepend(h('span', { class: 'tab-ico' }, icon(tabIcons[b.dataset.tab])));
+
   $('settings-btn').addEventListener('click', openSettings);
+  $('heap-btn').addEventListener('click', () => setTab('map'));
   $('engine-chip').addEventListener('click', openSettings);
   $('shutter').addEventListener('click', shoot);
   $('torch-btn').addEventListener('click', toggleTorch);
   $('type-btn').addEventListener('click', () => openFix(null));
+  $('find-btn').addEventListener('click', openFind);
   $('locate-btn').addEventListener('click', locate);
+  $('layer-btn').addEventListener('click', toggleLayer);
   $('fit-btn').addEventListener('click', () => {
     if (!ensureMap()) return;
     const stops = [...groupStops(poolParcels()), ...runStops()];
@@ -1274,10 +1620,16 @@ function bind() {
       renderScan();
     });
   }
+  // a page may sound only after a touch, and a phone silences it again while the app sleeps
+  document.addEventListener('pointerdown', wakeSound, { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopCamera();
     else if (tab === 'scan') startCamera();
   });
+  if (darkQuery) {
+    if (darkQuery.addEventListener) darkQuery.addEventListener('change', applyTheme);
+    else if (darkQuery.addListener) darkQuery.addListener(applyTheme);
+  }
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     installEvent = e;
@@ -1286,6 +1638,8 @@ function bind() {
 
 async function boot() {
   state = store.load();
+  setSound(state.settings.sound);
+  applyTheme();
   try {
     const res = await fetch('./data/district.json');
     if (!res.ok) throw new Error(String(res.status));
@@ -1299,9 +1653,10 @@ async function boot() {
   jobs = state.todo.map((t) => ({ ...t, id: ++jobSeq, thumb: '', mode: 'add' }));
   bind();
   setTab(state.run ? 'run' : 'scan');
+  loadPlan();
 
-  // for testing from the console: feed a photo (Blob or File) as if it had been shot
-  window.paczki = { addPhoto: async (blob) => enqueue(await fileToCanvas(blob)) };
+  // for testing from the console: feed a photo (Blob or File) as if it had been shot, look at what the app holds
+  window.paczki = { addPhoto: async (blob) => enqueue(await fileToCanvas(blob)), peek: () => ({ map, plan, planTiles, state }) };
 
   const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || local)) navigator.serviceWorker.register('./sw.js').catch(() => {});

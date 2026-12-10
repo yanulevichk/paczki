@@ -6,8 +6,11 @@ import { AddressDb, parseHouse, editDistance } from '../js/addressdb.js';
 import { readLabelText, decide, resolveFields, findParcelCode } from '../js/matcher.js';
 import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLength } from '../js/planner.js';
 import { dist } from '../js/geo.js';
+import { holdsFlat, doorFor, doorName } from '../js/doors.js';
+import { Plan } from '../js/plan.js';
 
 const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
+const plan = new Plan(JSON.parse(await readFile(new URL('../data/map.json', import.meta.url), 'utf8')), { polygon: db.polygon });
 const read = (text) => decide(readLabelText(text, db).candidates);
 const addr = (r) => `${r.best.street.name} ${r.best.num}${r.best.apt ? ' m ' + r.best.apt : ''}`;
 
@@ -305,4 +308,74 @@ test('points put on the map by hand without a house number stay separate stops',
   assert.equal(new Set(stops.map((s) => s.key)).size, 3);
   assert.equal(stops[2].key, stopKey(byHand[3]));
   assert.equal(stopKey({ s: 'Sielecka', n: '10', lat: 1, lon: 2 }), 'Sielecka|10');
+});
+
+test('which entrance leads to a flat', () => {
+  assert.equal(holdsFlat('1-8', '5'), true);
+  assert.equal(holdsFlat('1-8', '9'), false);
+  assert.equal(holdsFlat('1-8;10;12A-14', '10'), true);
+  assert.equal(holdsFlat('1-8;10;12A-14', '11'), false);
+  assert.equal(holdsFlat('1-8;10;12A-14', '12a'), true);
+  assert.equal(holdsFlat('1-8;10;12A-14', '12'), false); // 12 comes before 12A
+  assert.equal(holdsFlat('109A-120', '109'), false);
+  assert.equal(holdsFlat('109A–120', '115'), true); // a long dash, as people type it
+  assert.equal(holdsFlat('1-8', ''), false);
+  assert.equal(holdsFlat('1-8', 'lok. 3'), false);
+  assert.equal(holdsFlat(undefined, '3'), false);
+
+  const house = [['1', '1-8', 52.2061, 21.0534], ['', '9-16', 52.2062, 21.0537]];
+  assert.deepEqual(doorFor(house, '4'), { ref: '1', range: '1-8', lat: 52.2061, lon: 21.0534 });
+  assert.equal(doorName(doorFor(house, '4')), 'подъезд 1');
+  assert.equal(doorName(doorFor(house, '12')), 'подъезд с кв. 9-16');
+  assert.equal(doorFor(house, '40'), null);
+  assert.equal(doorFor(house, ''), null);
+  assert.equal(doorFor(undefined, '4'), null);
+});
+
+test('the drawing carries the number of every house of the address base', () => {
+  let all = 0;
+  const missing = [];
+  for (const st of db.streets) {
+    for (const a of st.nums.values()) {
+      all++;
+      const spot = plan.spotOf(st.name, a.num);
+      if (!spot) missing.push(`${st.name} ${a.num}`);
+      // the number is written on the house itself, not across the district
+      else assert.ok(dist(spot, [a.lat, a.lon]) < 150, `${st.name} ${a.num} is drawn ${Math.round(dist(spot, [a.lat, a.lon]))} m away`);
+    }
+  }
+  assert.ok(all > 500, `only ${all} addresses`);
+  assert.deepEqual(missing, []);
+});
+
+test('a touch on a house answers with that house, a touch on a lawn with nothing', () => {
+  for (const st of db.streets) {
+    for (const a of st.nums.values()) {
+      const spot = plan.spotOf(st.name, a.num);
+      const hit = plan.houseAt(spot[0], spot[1]);
+      assert.ok(hit && hit.street === st.name && hit.text.split(',').includes(a.num), `${st.name} ${a.num} -> ${hit ? hit.street + ' ' + hit.text : 'nothing'}`);
+    }
+  }
+  // a lawn in the middle of the park, hundreds of metres from any house
+  assert.equal(plan.houseAt(52.2118, 21.03444), null);
+  // far outside the drawing
+  assert.equal(plan.houseAt(52.3, 21.2), null);
+  assert.equal(plan.spotOf('Sielecka', '99999'), null);
+});
+
+test('entrances with flat numbers lie inside the drawing', () => {
+  const [[lat0, lon0], [lat1, lon1]] = plan.bounds;
+  const houses = Object.entries(plan.flats);
+  assert.ok(houses.length > 10, `only ${houses.length} houses with known entrances`);
+  for (const [key, list] of houses) {
+    assert.match(key, /^.+\|.+$/);
+    for (const [ref, range, lat, lon] of list) {
+      assert.equal(typeof ref, 'string');
+      assert.ok(range, `${key}: an entrance without flats`);
+      assert.ok(lat > lat0 && lat < lat1 && lon > lon0 && lon < lon1, `${key}: entrance at ${lat}, ${lon}`);
+    }
+  }
+  const door = doorFor(plan.flats['Melomanów|6'], '18');
+  assert.equal(door.ref, '3');
+  assert.ok(dist([door.lat, door.lon], plan.spotOf('Melomanów', '6')) < 120);
 });

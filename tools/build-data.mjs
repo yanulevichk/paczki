@@ -128,6 +128,7 @@ const out = {
 const file = path.join(here, '..', 'data', 'district.json');
 await writeFile(file, JSON.stringify(out));
 console.log(`streets: ${out.streets.length} | addresses: ${total} (inside outline: ${totalIn}) | no street tag: ${skippedNoStreet}`);
+console.log('Next: node tools/build-map.mjs  (draws the map and moves every address onto its own house)');
 for (const s of out.streets) {
   const ins = s.a.filter((a) => a[3]).length;
   console.log(`${s.n.padEnd(34)} ${String(s.a.length).padStart(4)} (${ins} in)  ${s.p.join(' ')}`);

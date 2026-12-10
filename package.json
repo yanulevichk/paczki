@@ -6,6 +6,7 @@
   "scripts": {
     "serve": "node tools/serve.mjs . 5173",
     "data": "node tools/build-data.mjs",
+    "map": "node tools/build-map.mjs",
     "test": "node --test tools/test.mjs"
   }
 }
