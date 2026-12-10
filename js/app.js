@@ -6,7 +6,7 @@ import { readOnPhone } from './reader.js';
 import { groupStops, stopKey, pickClusters, optimizeOrder, matrixOf, pathLength } from './planner.js';
 import { dist, distToPolygon, bounds } from './geo.js';
 import { store } from './store.js';
-import { aiRead, checkKey, warmLocalOcr, MODELS } from './ocr.js';
+import { aiRead, checkModel, warmLocalOcr, MODELS } from './ocr.js';
 import { registryFind, roadMatrix, roadLegs } from './services.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
@@ -328,17 +328,37 @@ let scanMode = 'add'; // add | check
 const queue = [];
 let busy = 0;
 
-// Claude is skipped while this says so: a wrong key or an empty balance until settings change, lost signal for a while.
-let aiPause = { kind: '', until: 0 };
-const hardPause = () => aiPause.kind === 'auth' || aiPause.kind === 'billing';
+// Claude is skipped while this says so: a wrong key, an empty balance or a model the key cannot use
+// until the settings change, lost signal for a while.
+const AI_FREE = { kind: '', until: 0, text: '' };
+let aiPause = AI_FREE;
+let aiWorked = false; // Claude has read a label since the app was opened
+let aiWake = 0;
+const HARD = new Set(['auth', 'denied', 'billing', 'model']);
+const hardPause = () => HARD.has(aiPause.kind);
 const aiOn = () => state.settings.engine !== 'local' && !!store.getKey() && !hardPause();
+/** Claude is switched on but has just failed to answer: for a short while the phone reads instead. */
+const aiResting = () => aiOn() && Date.now() < aiPause.until;
+
+function aiHold(e) {
+  const kind = e.kind || 'network';
+  const pause = HARD.has(kind) ? Infinity : kind === 'network' || kind === 'server' ? 45000 : kind === 'rate' ? 20000 : 0;
+  aiPause = { kind, until: Date.now() + pause, text: e.message };
+  clearTimeout(aiWake);
+  // the sign on the scan screen says who reads: put "Claude" back on it when the pause runs out
+  if (pause && pause !== Infinity) aiWake = setTimeout(() => tab === 'scan' && renderScan(), pause + 60);
+}
 
 function aiTrouble(e) {
-  const kind = e.kind || 'network';
-  const again = aiPause.kind === kind && Date.now() < aiPause.until;
-  const pause = kind === 'auth' || kind === 'billing' ? Infinity : kind === 'network' || kind === 'server' ? 45000 : kind === 'rate' ? 20000 : 0;
-  aiPause = { kind, until: Date.now() + pause };
+  const again = aiPause.kind === (e.kind || 'network') && Date.now() < aiPause.until;
+  aiHold(e);
   if (!again) toast(e.message + ' Читаю сам, на телефоне.', 'bad');
+}
+
+function aiFine() {
+  aiPause = AI_FREE;
+  aiWorked = true;
+  clearTimeout(aiWake);
 }
 
 function enqueue(canvas) {
@@ -377,7 +397,7 @@ async function readLabel(job, canvas) {
   if (aiOn() && Date.now() >= aiPause.until) {
     try {
       const fields = await aiRead(canvas, { apiKey: store.getKey(), model: state.settings.model, streets: db.streets.map((s) => s.name), city: db.city });
-      aiPause = { kind: '', until: 0 };
+      aiFine();
       job.read = fields;
       job.code = fold(fields.parcel).replace(/[^A-Z0-9]/g, '');
       res = resolveFields(fields, db);
@@ -541,8 +561,9 @@ function renderFinder() {
   const check = state.run && scanMode === 'check';
   $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : 'Открыть камеру';
   const chip = $('engine-chip');
-  chip.textContent = aiOn() ? 'Читает Claude' : 'Читает телефон';
-  chip.className = 'chip' + (aiOn() ? '' : ' off');
+  const claude = aiOn() && !aiResting();
+  chip.textContent = claude ? 'Читает Claude' : aiResting() ? 'Читает телефон, Claude молчит' : 'Читает телефон';
+  chip.className = 'chip' + (claude ? '' : ' off');
 }
 
 function renderScan() {
@@ -1451,44 +1472,144 @@ function renderRun() {
 
 let installEvent = null;
 
+/**
+ * A label the app draws itself, for a house of the district. Reading it tries everything a real label
+ * goes through: the key, the request, the answer and the house in the address base.
+ */
+function sampleLabel() {
+  const plain = (s) => [...s.nums.keys()].find((n) => /^\d+$/.test(n));
+  // a short one-word street name fits the label and cannot be confused with a neighbour
+  const street = db.streets.filter((s) => plain(s) && !/\s/.test(s.name)).sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name))[0] || db.streets.find(plain) || db.streets[0];
+  const num = plain(street) || [...street.nums.keys()][0];
+  const c = document.createElement('canvas');
+  c.width = 960;
+  c.height = 560;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#000000';
+  g.lineWidth = 4;
+  g.strokeRect(22, 22, c.width - 44, c.height - 44);
+  g.fillStyle = '#000000';
+  g.font = '30px Arial, sans-serif';
+  g.fillText('Odbiorca', 60, 100);
+  g.font = 'bold 52px Arial, sans-serif';
+  g.fillText('PACZKA PROBNA', 60, 190);
+  g.fillText(`ul. ${street.name} ${num} m. 7`, 60, 270);
+  g.fillText(`${[...street.postcodes][0] || ''} ${db.city}`.trim(), 60, 350);
+  g.font = '30px Arial, sans-serif';
+  g.fillText('Nr paczki 000000000000', 60, 460);
+  return { canvas: c, street, num };
+}
+
+/**
+ * Send Claude the sample label with this key. Costs as much as one real label.
+ * Returns { ok, text } on an answer; a failure is thrown as it came (ReadError).
+ */
+async function proveClaude(apiKey) {
+  const sample = sampleLabel();
+  const t0 = performance.now();
+  const fields = await aiRead(sample.canvas, { apiKey, model: state.settings.model, streets: db.streets.map((s) => s.name), city: db.city });
+  const sec = ((performance.now() - t0) / 1000).toFixed(1).replace('.', ',');
+  const res = resolveFields(fields, db);
+  const ok = res.status === 'ok' && res.best.street === sample.street && res.best.num === sample.num;
+  const read = [fields.street, fields.building].filter(Boolean).join(' ') || 'ничего';
+  return { ok, text: ok ? `Claude работает: пробную этикетку прочитал за ${sec}${NB}с.` : `Claude ответил за ${sec}${NB}с, но на пробной этикетке прочитал «${read}» вместо «${sample.street.name} ${sample.num}». Нажми «Проверить Claude» ещё раз.` };
+}
+
+const DEAD_KEY = 'Ключ сохранён, но Claude его не принимает. Вставь новый ключ из Claude Console.';
+
 function openSettings() {
   const key = store.getKey();
-  const keyState = h('p', { class: 'hint', role: 'status' }, key ? (hardPause() ? 'Ключ сохранён, но Claude его не принял. Вставь новый.' : 'Ключ сохранён в этом телефоне.') : 'Ключа нет: адрес читает сам телефон. Это бесплатно, но медленнее и хуже на мятых и рукописных этикетках.');
+  const keyState = h('p', { class: 'state', role: 'status' });
+  const say = (text, kind = '') => {
+    keyState.className = 'state' + (kind ? ' ' + kind : '');
+    keyState.textContent = text;
+  };
   const input = h('input', { class: 'input', id: 'key-input', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: key ? 'ключ сохранён' : 'sk-ant-…' });
   const saveKey = h('button', { class: 'btn primary', type: 'button' }, 'Сохранить ключ');
-  saveKey.addEventListener('click', async () => {
-    const v = input.value.trim();
-    if (!v) {
-      keyState.textContent = 'Вставь ключ в поле выше.';
-      return;
-    }
-    saveKey.disabled = true;
-    keyState.textContent = 'Проверяю ключ';
+  const dropKey = h('button', { class: 'btn', type: 'button', hidden: !key }, 'Удалить ключ');
+  const proveKey = h('button', { class: 'btn wide', type: 'button', hidden: !key }, 'Проверить Claude');
+  const busy = (on) => {
+    for (const b of [saveKey, dropKey, proveKey]) b.disabled = on;
+  };
+  const hasKey = (on) => {
+    dropKey.hidden = proveKey.hidden = !on;
+    input.placeholder = on ? 'ключ сохранён' : 'sk-ant-…';
+  };
+  /** How the key is doing right now, in one line. */
+  const keyNote = () => {
+    if (!store.getKey()) say('Ключа нет: адрес читает сам телефон. Это бесплатно, но медленнее и хуже на мятых и рукописных этикетках.');
+    else if (aiPause.kind === 'auth') say(DEAD_KEY, 'bad');
+    else if (hardPause()) say('Ключ сохранён, но Claude не читает. ' + aiPause.text, 'bad');
+    else if (aiResting()) say('Ключ сохранён, но последний запрос не прошёл. ' + aiPause.text, 'bad');
+    else if (aiWorked) say('Ключ сохранён, Claude читает этикетки.', 'ok');
+    else say('Ключ сохранён в этом телефоне. Нажми «Проверить Claude», чтобы убедиться, что он читает.');
+  };
+  keyNote();
+
+  /** One sample label with this key; `fresh` is a key that has just been typed and is not stored yet. */
+  const prove = async (apiKey, fresh) => {
+    busy(true);
+    say('Отправляю Claude пробную этикетку', 'busy');
     try {
-      await checkKey(v, state.settings.model);
-      store.setKey(v);
-      aiPause = { kind: '', until: 0 };
-      input.value = '';
-      input.placeholder = 'ключ сохранён';
-      keyState.textContent = 'Ключ работает. Он сохранён только в этом телефоне.';
+      const got = await proveClaude(apiKey);
+      if (fresh) store.setKey(apiKey);
+      aiFine();
+      say(got.text + (fresh && got.ok ? ' Ключ сохранён только в этом телефоне.' : ''), got.ok ? 'ok' : 'bad');
     } catch (e) {
-      if (e.kind === 'auth') keyState.textContent = 'Claude этот ключ не принял. Скопируй его целиком из Claude Console и вставь ещё раз.';
-      else {
-        store.setKey(v);
-        aiPause = { kind: '', until: 0 };
-        input.value = '';
-        keyState.textContent = 'Ключ сохранил, но проверить не смог: ' + e.message + ' Проверю на первой этикетке.';
-      }
+      const wrongKey = e.kind === 'auth';
+      // a key Claude turned down is not kept; any other trouble is not the key's fault
+      if (fresh && !wrongKey) store.setKey(apiKey);
+      if (!fresh || !wrongKey) aiHold(e);
+      const why = e.message || 'Запрос к Claude не удался.';
+      say(wrongKey ? (fresh ? 'Claude этот ключ не принял. Скопируй его целиком из Claude Console и вставь ещё раз.' : DEAD_KEY) : fresh ? 'Ключ сохранил, но проверка не прошла. ' + why : why, 'bad');
     }
-    saveKey.disabled = false;
+    if (fresh && store.getKey() === apiKey) input.value = '';
+    hasKey(!!store.getKey());
+    busy(false);
+    render();
+  };
+  saveKey.addEventListener('click', () => {
+    const v = input.value.trim();
+    if (v) prove(v, true);
+    else say('Вставь ключ в поле выше.', 'bad');
+  });
+  proveKey.addEventListener('click', () => prove(store.getKey(), false));
+  dropKey.addEventListener('click', () => {
+    store.setKey('');
+    aiPause = AI_FREE;
+    aiWorked = false;
+    hasKey(false);
+    say('Ключ удалён из телефона.');
     render();
   });
-  const dropKey = h('button', { class: 'btn', type: 'button', onclick: () => { store.setKey(''); aiPause = { kind: '', until: 0 }; input.placeholder = 'sk-ant-…'; keyState.textContent = 'Ключ удалён из телефона.'; render(); } }, 'Удалить ключ');
 
+  const modelState = h('p', { class: 'state bad', role: 'status', hidden: true });
   const model = h('select', { class: 'input', id: 'model-select' }, MODELS.map((m) => h('option', { value: m.id, selected: m.id === state.settings.model }, `${m.name}: ${m.note}`)));
-  model.addEventListener('change', () => {
-    state.settings.model = model.value;
+  model.addEventListener('change', async () => {
+    const chosen = model.value;
+    state.settings.model = chosen;
     store.save(state);
+    modelState.hidden = true;
+    // a pause that the old model earned does not belong to the new one
+    if (aiPause.kind === 'model') {
+      aiPause = AI_FREE;
+      keyNote();
+    }
+    render();
+    const k = store.getKey();
+    if (!k) return;
+    try {
+      await checkModel(k, chosen);
+    } catch (e) {
+      if (e.kind !== 'model' || state.settings.model !== chosen) return;
+      aiHold(e);
+      modelState.textContent = e.message;
+      modelState.hidden = false;
+      keyNote();
+      render();
+    }
   });
 
   const seg = (name, current, items, set) => {
@@ -1527,10 +1648,13 @@ function openSettings() {
     block(
       'Чтение этикеток',
       h('div', { class: 'field' }, h('label', { for: 'key-input' }, 'Ключ Claude API'), input),
-      h('div', { class: 'row' }, saveKey, key ? dropKey : null),
+      h('div', { class: 'row' }, saveKey, dropKey),
       keyState,
+      proveKey,
+      h('p', { class: 'hint' }, 'Проверка отправляет Claude этикетку, которую приложение рисует само, и говорит, прочитал ли он её. Она же запускается, когда сохраняешь ключ, и стоит как одна настоящая этикетка.'),
       h('p', { class: 'hint' }, 'Ключ выдаёт Claude Console: platform.claude.com, раздел API keys. Там же стоит поставить лимит расходов. С ключом фото этикетки уходит в Anthropic, и адрес читается точно, даже рукописный.'),
       h('div', { class: 'field' }, h('label', { for: 'model-select' }, 'Модель'), model),
+      modelState,
       h('p', { class: 'hint' }, 'Одна этикетка на Opus 5.5 стоит один-два цента, сорок пачек выйдут дешевле доллара. Если Opus или Sonnet откажется читать фото, запрос сам перейдёт к запасной модели.'),
       seg('Кто читает этикетки', state.settings.engine, [['auto', 'Claude, если есть ключ'], ['local', 'Только телефон']], (v) => { state.settings.engine = v; store.save(state); render(); }),
       h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await warmLocalOcr()) ? 'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон'),

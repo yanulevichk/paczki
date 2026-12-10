@@ -41,6 +41,8 @@
 
 Ключ выдаёт [Claude Console](https://platform.claude.com/), там же стоит поставить лимит расходов.
 
+Когда ключ сохраняется, приложение отправляет Claude пробную этикетку, которую рисует само, и сразу говорит, прочитал ли он её. Ту же проверку запускает кнопка «Проверить Claude» в настройках: она покажет, что не так (ключ не принят, кончились деньги, модель недоступна, нет связи). Проверка стоит как одна настоящая этикетка. На экране съёмки всегда написано, кто сейчас читает: Claude или телефон.
+
 ## Что уходит в интернет
 
 | Куда | Что | Когда |
@@ -79,4 +81,4 @@ node --test tools/test.mjs
 
 - Адреса и карта: © участники OpenStreetMap, лицензия ODbL.
 - Шрифт Sofia Sans Condensed: SIL Open Font License 1.1, текст в `fonts/OFL.txt`.
-- Leaflet (BSD-2-Clause), Tesseract.js (Apache-2.0), SDK Anthropic (MIT) подключаются с jsDelivr.
+- Leaflet (BSD-2-Clause), Tesseract.js (Apache-2.0), SDK Anthropic (Apache-2.0) подключаются с jsDelivr.

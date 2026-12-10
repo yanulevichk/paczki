@@ -8,6 +8,7 @@ import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLengt
 import { dist } from '../js/geo.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
 import { Plan } from '../js/plan.js';
+import { askClaude, parseAnswer, ReadError } from '../js/ocr.js';
 
 const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
 const plan = new Plan(JSON.parse(await readFile(new URL('../data/map.json', import.meta.url), 'utf8')), { polygon: db.polygon });
@@ -378,4 +379,141 @@ test('entrances with flat numbers lie inside the drawing', () => {
   const door = doorFor(plan.flats['Melomanów|6'], '18');
   assert.equal(door.ref, '3');
   assert.ok(dist([door.lat, door.lon], plan.spotOf('Melomanów', '6')) < 120);
+});
+
+// ---------- reading with Claude: what is sent and what is made of the answers ----------
+
+// the phone's storage, where the request shape that worked is remembered
+const shelf = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: { getItem: (k) => (shelf.has(k) ? shelf.get(k) : null), setItem: (k, v) => shelf.set(k, String(v)), removeItem: (k) => shelf.delete(k) },
+});
+
+/** A stand-in for the Claude library: its error classes, and a client that plays back prepared answers. */
+function fakeClaude(script) {
+  class APIError extends Error {
+    constructor(status, message = 'x', more = {}) {
+      super(status ? `${status} ${message} (request_id: req_x, path: /v1/messages, type: test)` : message);
+      Object.assign(this, { status }, more);
+    }
+  }
+  const Anthropic = { APIError };
+  for (const name of ['BadRequestError', 'AuthenticationError', 'PermissionDeniedError', 'NotFoundError', 'RateLimitError', 'InternalServerError', 'APIConnectionError']) {
+    Anthropic[name] = class extends APIError {};
+  }
+  const sent = [];
+  const play = (beta) => async (params) => {
+    sent.push({ beta, params });
+    const next = script.shift();
+    const made = typeof next === 'function' ? next(Anthropic) : next;
+    if (made instanceof Error) throw made;
+    return made;
+  };
+  return { Anthropic, client: { messages: { create: play(false) }, beta: { messages: { create: play(true) } } }, sent };
+}
+const photo = { toDataURL: () => 'data:image/jpeg;base64,QUJD' };
+const onLabel = { found: true, street: 'Nowosielecka', building: '14', apartment: '3', postcode: '00-466', city: 'Warszawa', parcel: '123456789012' };
+const says = (text, more = {}) => ({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: typeof text === 'string' ? text : JSON.stringify(text) }], stop_reason: 'end_turn', ...more });
+const askWith = (script, model = 'claude-opus-5-5') => {
+  const lib = fakeClaude(script);
+  return { ...lib, answer: askClaude(lib.Anthropic, lib.client, photo, { model, streets: db.streets.map((s) => s.name), city: db.city }) };
+};
+
+test('Claude: the request carries the photo, the streets and the form of the answer', async () => {
+  shelf.clear();
+  const { sent, answer } = askWith([says(onLabel)]);
+  const fields = await answer;
+  assert.deepEqual(fields, onLabel);
+  const r = resolveFields(fields, db);
+  assert.equal(r.status, 'ok');
+  assert.equal(addr(r), 'Nowosielecka 14 m 3');
+
+  assert.equal(sent.length, 1);
+  const { beta, params } = sent[0];
+  assert.equal(beta, true);
+  assert.equal(params.model, 'claude-opus-5-5');
+  assert.deepEqual(params.betas, ['server-side-fallback-2026-07-01']);
+  assert.equal(params.fallbacks, 'default');
+  assert.equal(params.output_config.effort, 'low');
+  assert.equal(params.output_config.format.type, 'json_schema');
+  assert.deepEqual(params.output_config.format.schema.required, ['found', 'street', 'building', 'apartment', 'postcode', 'city', 'parcel']);
+  // the API version the library speaks turns down a request that sets any of these, on every model
+  for (const gone of ['temperature', 'top_p', 'top_k', 'thinking']) assert.ok(!(gone in params), gone);
+  const [image, words] = params.messages[0].content;
+  assert.deepEqual(image, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } });
+  assert.equal(words.type, 'text');
+  assert.ok(params.system.includes('Nowosielecka') && params.system.includes(db.city));
+  assert.equal(params.messages.length, 1);
+  assert.equal(shelf.size, 0, 'the first shape needs no remembering');
+});
+
+test('Claude: a request the API does not take is sent again in a plainer shape', async () => {
+  shelf.clear();
+  const no = (text) => (A) => new A.BadRequestError(400, text);
+  const first = askWith([no('fallbacks: Extra inputs are not permitted'), no('output_config.format: Extra inputs are not permitted'), says('Here it is: ' + JSON.stringify(onLabel) + ' Done.')]);
+  assert.deepEqual(await first.answer, onLabel);
+  assert.deepEqual(first.sent.map((s) => [s.beta, 'fallbacks' in s.params, 'output_config' in s.params]), [[true, true, true], [false, false, true], [false, false, false]]);
+  assert.match(first.sent[2].params.messages[0].content[1].text, /JSON object/);
+
+  // the shape that worked is where the next label starts
+  const second = askWith([says(onLabel)]);
+  await second.answer;
+  assert.equal(second.sent.length, 1);
+  assert.ok(!('output_config' in second.sent[0].params));
+
+  // a week later the full request gets another try
+  shelf.set('paczki.aishape.claude-opus-5-5', '2:' + (Date.now() - 8 * 86400000));
+  const later = askWith([says(onLabel)]);
+  await later.answer;
+  assert.equal(later.sent[0].beta, true);
+
+  // Haiku has no server-side fallback: its request never asks for one
+  const haiku = askWith([says(onLabel)], 'claude-haiku-5-5');
+  await haiku.answer;
+  assert.equal(haiku.sent[0].beta, false);
+  assert.ok(!('fallbacks' in haiku.sent[0].params) && 'output_config' in haiku.sent[0].params);
+});
+
+test('Claude: every kind of failure is told apart', async () => {
+  const cases = [
+    ['auth', (A) => new A.AuthenticationError(401, 'invalid x-api-key')],
+    ['denied', (A) => new A.PermissionDeniedError(403, 'Request not allowed')],
+    ['model', (A) => new A.NotFoundError(404, 'model: claude-opus-5-5')],
+    ['billing', (A) => new A.APIError(402, 'payment', { type: 'billing_error' })],
+    ['billing', (A) => new A.BadRequestError(400, 'Your credit balance is too low to access the Anthropic API.')],
+    ['billing', (A) => new A.RateLimitError(429, 'spend limit', { errorCode: 'enforced_spend_limit_reached' })],
+    ['rate', (A) => new A.RateLimitError(429, 'slow down')],
+    ['server', (A) => new A.InternalServerError(529, 'Overloaded')],
+    ['network', (A) => new A.APIConnectionError(undefined, 'Connection error.')],
+    ['other', () => new TypeError('boom')],
+  ];
+  for (const [kind, make] of cases) {
+    shelf.clear();
+    const { sent, answer } = askWith([make]);
+    await assert.rejects(answer, (e) => e instanceof ReadError && e.kind === kind && e.message.length > 10, kind);
+    assert.equal(sent.length, 1, `${kind}: asked once`);
+  }
+  // three refusals in a row: the reason comes out without the library's request details
+  shelf.clear();
+  const no = (A) => new A.BadRequestError(400, 'messages.0.content.0.image: bad picture');
+  const { sent, answer } = askWith([no, no, no]);
+  await assert.rejects(answer, (e) => e.kind === 'request' && e.message.endsWith('messages.0.content.0.image: bad picture'));
+  assert.equal(sent.length, 3);
+  assert.equal(shelf.size, 0, 'nothing worked, so nothing is remembered');
+});
+
+test('Claude: answers that are not an address', async () => {
+  shelf.clear();
+  await assert.rejects(askWith([says('', { content: [], stop_reason: 'refusal' })]).answer, (e) => e.kind === 'refused');
+  await assert.rejects(askWith([says('I cannot see a label here.')]).answer, (e) => e.kind === 'format');
+  await assert.rejects(askWith([{ content: [{ type: 'thinking', thinking: '' }], stop_reason: 'max_tokens' }]).answer, (e) => e.kind === 'format' && /не успел/.test(e.message));
+  // another model stepped in on the server: its note comes before the text and is skipped
+  const stepped = askWith([{ content: [{ type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-4-8' } }, { type: 'text', text: JSON.stringify(onLabel) }], stop_reason: 'end_turn' }]);
+  assert.deepEqual(await stepped.answer, onLabel);
+
+  assert.deepEqual(parseAnswer('{"found":"true","street":" Sielecka ","building":12,"apartment":null,"postcode":"00-738","city":"Warszawa"}'), { found: true, street: 'Sielecka', building: '12', apartment: '', postcode: '00-738', city: 'Warszawa', parcel: '' });
+  assert.equal(parseAnswer('{"found":false}').found, false);
+  assert.throws(() => parseAnswer('no braces here'));
+  assert.throws(() => parseAnswer('[1, 2]'));
 });

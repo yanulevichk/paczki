@@ -18,7 +18,7 @@ export const MODELS = [
 // Opus and Sonnet can hand a declined request to another model on the server side; Haiku 5.5 has no such fallback.
 const HAS_SERVER_FALLBACK = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
 
-/** kind: auth | billing | rate | network | server | refused | format | request */
+/** kind: auth | denied | billing | model | rate | network | server | refused | format | request | other */
 export class ReadError extends Error {
   constructor(kind, message) {
     super(message);
@@ -75,42 +75,59 @@ Use an empty string for anything you cannot read. Never guess a digit: an empty 
 
 const PLAIN_JSON = ' Answer with one JSON object and nothing else. Its keys: found (true or false), street, building, apartment, postcode, city, parcel (all strings).';
 
-function toReadError(e, Anthropic) {
+/** What the API said, without the status code and the request details the library adds around it. */
+const said = (e) =>
+  String((e && e.message) || '')
+    .replace(/^\d{3}\s+/, '')
+    .replace(/\s*\(request_id:[^)]*\)\s*$/, '');
+
+/** Any failure of a request, as one of the kinds the app knows what to do about. */
+export function toReadError(e, Anthropic) {
   if (e instanceof ReadError) return e;
-  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
-    return new ReadError('auth', 'Ключ Claude не подошёл. Проверь его в настройках.');
+  // a class this version of the library does not have must not break the rest of the list
+  const is = (name) => typeof Anthropic[name] === 'function' && e instanceof Anthropic[name];
+  if (is('AuthenticationError')) return new ReadError('auth', 'Ключ Claude не подошёл. Проверь его в настройках.');
+  // region, access or verification rules: the API's own message says what to do
+  if (is('PermissionDeniedError')) return new ReadError('denied', 'Claude не пускает с этим ключом: ' + said(e));
+  if (e && e.errorCode === 'enforced_spend_limit_reached') {
+    return new ReadError('billing', 'Достигнут месячный лимит расходов Claude. Подними его в Claude Console или дождись нового месяца.');
   }
-  if (e instanceof Anthropic.RateLimitError) return new ReadError('rate', 'Claude просит подождать: слишком много запросов подряд.');
-  if (e instanceof Anthropic.BadRequestError) {
-    if (/credit balance/i.test(e.message)) return new ReadError('billing', 'На счёте Claude закончились деньги. Пополни баланс в Claude Console.');
-    return new ReadError('request', 'Claude не принял запрос: ' + e.message);
+  // an empty balance comes as a billing error; older answers said it in words inside an ordinary refusal of the request
+  if (e && (e.status === 402 || e.type === 'billing_error' || (is('BadRequestError') && /credit balance/i.test(e.message)))) {
+    return new ReadError('billing', 'На счёте Claude закончились деньги. Пополни баланс в Claude Console.');
   }
-  if (e instanceof Anthropic.APIConnectionError) return new ReadError('network', 'Нет связи с Claude.');
-  if (e instanceof Anthropic.APIError) return new ReadError('server', 'Claude сейчас недоступен' + (e.status ? ` (ошибка ${e.status}).` : '.'));
-  return new ReadError('network', 'Нет связи с Claude.');
+  if (is('NotFoundError')) return new ReadError('model', 'Эта модель Claude недоступна для твоего ключа. Выбери другую в настройках.');
+  if (is('RateLimitError')) return new ReadError('rate', 'Claude просит подождать: слишком много запросов подряд.');
+  if (is('BadRequestError')) return new ReadError('request', 'Claude не принял запрос: ' + said(e));
+  if (is('APIConnectionError')) return new ReadError('network', 'Нет связи с Claude.');
+  if (is('APIError')) return new ReadError('server', 'Claude сейчас недоступен' + (e.status ? ` (ошибка ${e.status}).` : '.'));
+  return new ReadError('other', 'Запрос к Claude не удался: ' + (said(e) || 'причина неизвестна') + '.');
 }
 
 // The request is tried in up to three shapes, richest first, and the first one the API accepts is remembered:
 //   0 - structured answer + server-side fallback to another model if this one declines
 //   1 - structured answer
 //   2 - plain request, the answer is asked for as JSON in words
+// A poorer shape is remembered for a week only: after that the richer one gets another try.
 const SHAPE_KEY = 'paczki.aishape.';
+const SHAPE_DAYS = 7;
 const firstShape = (model) => {
   const lowest = HAS_SERVER_FALLBACK.has(model) ? 0 : 1;
   try {
-    const saved = parseInt(localStorage.getItem(SHAPE_KEY + model), 10);
-    return Number.isInteger(saved) && saved >= lowest && saved <= 2 ? saved : lowest;
+    const [shape, since] = String(localStorage.getItem(SHAPE_KEY + model) || '').split(':').map(Number);
+    return Number.isInteger(shape) && shape > lowest && shape <= 2 && Date.now() - since < SHAPE_DAYS * 86400000 ? shape : lowest;
   } catch {
     return lowest;
   }
 };
 const rememberShape = (model, shape) => {
   try {
-    localStorage.setItem(SHAPE_KEY + model, String(shape));
+    localStorage.setItem(SHAPE_KEY + model, shape + ':' + Date.now());
   } catch {}
 };
 
-function readObject(text) {
+/** Claude's answer as text -> the address fields. Throws when there is no JSON object in it. */
+export function parseAnswer(text) {
   const a = text.indexOf('{');
   const b = text.lastIndexOf('}');
   if (a === -1 || b <= a) throw new Error('no object');
@@ -129,6 +146,11 @@ export async function aiRead(canvas, { apiKey, model, streets, city }) {
   const Anthropic = await loadSdk();
   // The key belongs to the person using this phone and goes straight from their browser to Anthropic.
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 30000 });
+  return askClaude(Anthropic, client, canvas, { model, streets, city });
+}
+
+/** The request itself, apart from the library that carries it: the tests hand in a client of their own. */
+export async function askClaude(Anthropic, client, canvas, { model, streets, city }) {
   const data = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
   const request = (shape) => {
     const params = {
@@ -150,30 +172,32 @@ export async function aiRead(canvas, { apiKey, model, streets, city }) {
     return client.messages.create(params);
   };
 
+  const start = firstShape(model);
   let response;
-  for (let shape = firstShape(model); ; shape++) {
+  for (let shape = start; ; shape++) {
     try {
       response = await request(shape);
-      rememberShape(model, shape);
+      if (shape !== start) rememberShape(model, shape);
       break;
     } catch (e) {
-      const billing = e instanceof Anthropic.BadRequestError && /credit balance/i.test(e.message);
-      if (e instanceof Anthropic.BadRequestError && !billing && shape < 2) continue;
-      throw toReadError(e, Anthropic);
+      const err = toReadError(e, Anthropic);
+      // the API did not take the request as it is written: the next, plainer shape may pass
+      if (err.kind === 'request' && shape < 2) continue;
+      throw err;
     }
   }
 
   if (response.stop_reason === 'refusal') throw new ReadError('refused', 'Claude отказался читать это фото.');
-  const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const text = (response.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
   try {
-    return readObject(text);
+    return parseAnswer(text);
   } catch {
-    throw new ReadError('format', 'Claude ответил не по форме. Сними этикетку ещё раз.');
+    throw new ReadError('format', response.stop_reason === 'max_tokens' ? 'Claude не успел дописать ответ. Сними этикетку ещё раз.' : 'Claude ответил не по форме. Сними этикетку ещё раз.');
   }
 }
 
-/** Check that a key works without spending anything: ask for the model's description. */
-export async function checkKey(apiKey, model) {
+/** Can this key use this model? Costs nothing: only the model's description is asked for. */
+export async function checkModel(apiKey, model) {
   const Anthropic = await loadSdk();
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: 15000 });
   try {

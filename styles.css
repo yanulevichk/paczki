@@ -267,6 +267,15 @@ main { position: relative; min-height: 0; }
 .lead { font-size: 19px; line-height: 1.25; }
 .lead b { font-weight: 800; }
 .hint { color: var(--ink-3); font-size: 15px; line-height: 1.3; }
+/* how something is doing, said in a line: a key, a model */
+.state { display: flex; align-items: flex-start; gap: 9px; padding: 11px 13px; border-radius: 14px; background: var(--surface-2); color: var(--ink-2); font-weight: 600; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+.state::before { content: ''; flex: none; width: 9px; height: 9px; margin-top: 6px; border-radius: 50%; background: var(--kraft); }
+.state.ok { background: var(--ok-soft); color: var(--ink); }
+.state.ok::before { background: var(--ok); }
+.state.bad { background: var(--bad-soft); color: var(--ink); }
+.state.bad::before { background: var(--bad); }
+.state.busy::before { animation: beat 0.7s ease-in-out infinite alternate; }
+@keyframes beat { to { opacity: 0.2; } }
 .split { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .note { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 10px 12px; border: 0; border-radius: 14px; background: var(--accent-soft); color: var(--ink); font-weight: 600; font-size: 17px; line-height: 1.25; text-align: left; overflow-wrap: anywhere; white-space: pre-line; }
 .note .ico { margin-top: 1px; color: var(--accent-deep); }
