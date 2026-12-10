@@ -12,7 +12,9 @@ const spotOf = (p) => Number(p.lat).toFixed(5) + ',' + Number(p.lon).toFixed(5);
 export const stopKey = (p) => {
   const house = p.s + '|' + p.n + (p.c ? '|' + p.c : '');
   if (!p.n) return house + '@' + spotOf(p);
-  return p.far ? house + '|' + (p.pc || spotOf(p)) : house;
+  // a house of a district the app knows (p.zone) is one stop under its street and number, whoever's district it is:
+  // the choice of "my district" changes what is said about the house, not where its notes are kept
+  return p.far && !p.zone ? house + '|' + (p.pc || spotOf(p)) : house;
 };
 
 /** Parcels going to the same building form one stop. */
@@ -22,7 +24,7 @@ export function groupStops(parcels) {
     const key = stopKey(p);
     let st = map.get(key);
     if (!st) {
-      st = { key, street: p.s, num: p.n, city: p.c || '', pc: p.pc || '', lat: p.lat, lon: p.lon, count: 0, parcels: [], approx: false, rough: '', out: false, far: false };
+      st = { key, street: p.s, num: p.n, city: p.c || '', pc: p.pc || '', lat: p.lat, lon: p.lon, count: 0, parcels: [], approx: false, rough: '', out: false, far: false, zone: p.zone || '' };
       map.set(key, st);
     }
     st.parcels.push(p);

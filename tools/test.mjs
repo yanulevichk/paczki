@@ -205,7 +205,7 @@ test('structured fields (Claude)', () => {
   assert.equal(addr(r), 'Sielecka 10 m 25');
   r = resolveFields({ found: true, street: 'Czerska', building: '8/10', apartment: '12' }, db);
   assert.equal(addr(r), 'Czerska 8/10 m 12');
-  assert.equal(resolveFields({ found: true, street: 'Puławska', building: '12' }, db).status, 'outside');
+  assert.equal(resolveFields({ found: true, street: 'Marszałkowska', building: '12' }, db).status, 'outside');
   assert.equal(resolveFields({ found: false, street: '' }, db).status, 'none');
   assert.equal(resolveFields({ found: true, street: 'Iwicka', building: '' }, db).status, 'number');
   assert.equal(resolveFields({ found: true, street: 'Sielecka', building: '12' }, db).status, 'choose');
@@ -521,6 +521,120 @@ test('a parcel that stands only about where its house is: one stop per address, 
   assert.equal(stopKey(byCode), 'Индекс 03-821|@52.25220,21.06590');
 });
 
+// ---------- two districts ----------
+
+test('two districts: a house knows its district, and whose it is follows the choice of one\'s own', async () => {
+  const raw = JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8'));
+  assert.deepEqual(db.zones.map((z) => [z.id, z.route]), [['1240', '1001'], ['1250', '1002']]);
+  // with nothing chosen the first district is the courier's
+  assert.deepEqual(db.home, ['1240']);
+  assert.equal(db.rings.length, 1);
+  assert.equal(db.polygon, db.rings[0]);
+  const north = db.byName.get('Sielecka').nums.get('10');
+  const south = db.byName.get('Aleksandra Gierymskiego').nums.get('23');
+  assert.deepEqual([north.zone, north.inside], ['1240', true]);
+  assert.deepEqual([south.zone, south.inside], ['1250', false]);
+  assert.equal(db.zoneAt(north.lat, north.lon), '1240');
+  assert.equal(db.zoneAt(south.lat, south.lon), '1250');
+  assert.equal(db.zoneAt(52.2464, 21.064), '', 'the other bank of the river is of neither');
+  assert.equal(db.isInside(north.lat, north.lon), true);
+  assert.equal(db.isInside(south.lat, south.lon), false);
+  assert.ok(db.distToHome(52.2464, 21.064) > 3000);
+  assert.ok(db.distToZones(52.2464, 21.064) > 3000);
+  assert.ok(db.distToZones(south.lat, south.lon) < db.distToHome(south.lat, south.lon) + 1);
+  assert.equal(db.routeOf('1250'), '1002');
+  assert.equal(db.routeOf('9999'), '');
+  assert.equal(db.isHome('1240'), true);
+  assert.equal(db.isHome('1250'), false);
+  assert.equal(db.isHome(''), false);
+
+  // the border street: its north side is of 1240, its south side of 1250
+  const chelmska = db.byName.get('Chełmska').nums;
+  assert.equal(chelmska.get('10').zone, '1240');
+  assert.equal(chelmska.get('9').zone, '1250');
+
+  const mate = new AddressDb(raw, ['1250']);
+  assert.deepEqual(mate.home, ['1250']);
+  assert.equal(mate.byName.get('Sielecka').nums.get('10').inside, false);
+  assert.equal(mate.byName.get('Aleksandra Gierymskiego').nums.get('23').inside, true);
+  assert.equal(mate.isInside(north.lat, north.lon), false);
+  assert.equal(mate.zoneAt(north.lat, north.lon), '1240', 'the other district stays known');
+
+  const both = new AddressDb(raw, ['1250', '1240']);
+  assert.deepEqual(both.home, ['1240', '1250'], 'in the order of the base');
+  assert.equal(both.rings.length, 2);
+  assert.equal(both.byName.get('Sielecka').nums.get('10').inside, true);
+  assert.equal(both.byName.get('Aleksandra Gierymskiego').nums.get('23').inside, true);
+
+  // a choice kept from another base names no district of this one: back to the first
+  assert.deepEqual(new AddressDb(raw, ['7777']).home, ['1240']);
+  assert.deepEqual(new AddressDb(raw, []).home, ['1240']);
+
+  // the choice can be changed on the spot
+  const one = new AddressDb(raw);
+  one.setHome(['1250']);
+  assert.equal(one.byName.get('Sielecka').nums.get('10').inside, false);
+  assert.equal(one.rings.length, 1);
+  assert.equal(one.isInside(south.lat, south.lon), true);
+});
+
+test('two districts: the district written with a house is the one its point lies in, and the outlines do not overlap', () => {
+  const count = { 1240: 0, 1250: 0, '': 0 };
+  for (const st of db.streets) {
+    for (const a of st.nums.values()) {
+      assert.equal(a.zone, db.zoneAt(a.lat, a.lon), `${st.name} ${a.num}`);
+      count[a.zone]++;
+    }
+  }
+  assert.ok(count[1240] > 300 && count[1250] > 400, JSON.stringify(count));
+  // a house of no district is from the strip along the outlines the base was gathered for
+  // (its point is written on the building, and a large building reaches further than its address point)
+  for (const st of db.streets) for (const a of st.nums.values()) if (!a.zone) assert.ok(db.distToZones(a.lat, a.lon) < 300, `${st.name} ${a.num}`);
+  // no corner of one outline lies inside the other (the shared border counts as inside neither or either)
+  const [a, b] = db.zones;
+  const deep = (pt, zone) => new AddressDb({ name: '', city: '', zones: [zone], streets: [] }).zoneAt(pt[0], pt[1]) && new AddressDb({ name: '', city: '', zones: [zone], streets: [] }).distToZones(pt[0], pt[1]) > 5;
+  assert.equal(a.polygon.filter((pt) => deep(pt, b)).length, 0);
+  assert.equal(b.polygon.filter((pt) => deep(pt, a)).length, 0);
+});
+
+test('a base made before there were two districts still opens: one district, 1240', () => {
+  const old = new AddressDb({
+    name: 'Sielce',
+    city: 'Warszawa',
+    polygon: [[52.2, 21.03], [52.2, 21.05], [52.21, 21.05], [52.21, 21.03]],
+    streets: [{ n: 'Sielecka', p: ['00-738'], a: [['10', 52.205, 21.04, 1], ['99', 52.199, 21.04, 0]] }],
+  });
+  assert.deepEqual(old.zones.map((z) => [z.id, z.route]), [['1240', '1001']]);
+  assert.deepEqual(old.home, ['1240']);
+  const nums = old.byName.get('Sielecka').nums;
+  assert.deepEqual([nums.get('10').zone, nums.get('10').inside], ['1240', true]);
+  assert.deepEqual([nums.get('99').zone, nums.get('99').inside], ['', false]);
+  assert.equal(old.zoneAt(52.205, 21.04), '1240');
+  assert.equal(old.isInside(52.199, 21.04), false);
+});
+
+test('a house of a district the app knows is one stop under street and number, whoever\'s district it is', () => {
+  const mine = { s: 'Dolna', n: '5', lat: 52.2, lon: 21.03, zone: '1250' };
+  const mates = { ...mine, out: true, far: true };
+  assert.equal(stopKey(mine), 'Dolna|5');
+  assert.equal(stopKey(mates), 'Dolna|5', 'the choice of "my district" does not move the notes of a house');
+  const stops = groupStops([mates, { ...mates, apt: '3' }]);
+  assert.deepEqual(stops.map((s) => [s.key, s.zone, s.far, s.count]), [['Dolna|5', '1250', true, 2]]);
+  // a namesake from across the town lies in no district: it keeps its own stop
+  assert.equal(stopKey({ s: 'Dolna', n: '5', pc: '05-075', lat: 52.25, lon: 21.22, far: true, zone: '' }), 'Dolna|5|05-075');
+});
+
+test('the drawing puts the numbers of the courier\'s own houses first, for one district or for both', async () => {
+  const data = JSON.parse(await readFile(new URL('../data/map.json', import.meta.url), 'utf8'));
+  const homes = (p) => p.nums.filter((n) => n.home).length;
+  const one = homes(plan);
+  const other = homes(new Plan(data, { rings: [db.zones[1].polygon] }));
+  const both = homes(new Plan(data, { rings: db.zones.map((z) => z.polygon) }));
+  assert.ok(one > 300 && other > 400, `${one}, ${other}`);
+  assert.equal(both, one + other);
+  assert.equal(homes(new Plan(data)), plan.nums.length, 'no outline given: every house is at home');
+});
+
 test('the build number is the same wherever it is written', async () => {
   const read = (name) => readFile(new URL('../' + name, import.meta.url), 'utf8');
   const app = Number((await read('js/app.js')).match(/^const VERSION = (\d+);$/m)[1]);
@@ -529,6 +643,17 @@ test('the build number is the same wherever it is written', async () => {
   assert.ok(app > 0);
   assert.equal(worker, app, 'sw.js');
   assert.equal(site, app, 'version.json');
+});
+
+test('the addresses and the drawing are of the revision of the outlines the app was made for', async () => {
+  const read = (name) => readFile(new URL('../' + name, import.meta.url), 'utf8');
+  const want = Number((await read('js/app.js')).match(/^const DATA = (\d+);$/m)[1]);
+  assert.ok(want > 0);
+  assert.equal(JSON.parse(await read('tools/district.json')).rev, want, 'tools/district.json');
+  assert.equal(JSON.parse(await read('data/district.json')).rev, want, 'data/district.json');
+  assert.equal(JSON.parse(await read('data/map.json')).rev, want, 'data/map.json');
+  // the outlines the base carries are the ones the builders were given
+  assert.deepEqual(JSON.parse(await read('data/district.json')).zones, JSON.parse(await read('tools/district.json')).zones.map(({ id, route, polygon }) => ({ id, route, polygon })));
 });
 
 test('which entrance leads to a flat', () => {
@@ -559,7 +684,8 @@ test('the drawing carries the number of every house of the address base', () => 
   for (const st of db.streets) {
     for (const a of st.nums.values()) {
       all++;
-      const spot = plan.spotOf(st.name, a.num);
+      // an address that several far-apart buildings carry is written on each: the base holds one of them
+      const spot = plan.spotOf(st.name, a.num, [a.lat, a.lon]);
       if (!spot) missing.push(`${st.name} ${a.num}`);
       // the number is written on the house itself, not across the district
       else assert.ok(dist(spot, [a.lat, a.lon]) < 150, `${st.name} ${a.num} is drawn ${Math.round(dist(spot, [a.lat, a.lon]))} m away`);

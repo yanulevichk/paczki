@@ -5,16 +5,16 @@
 //   node tools/build-map.mjs raw-map.json         -> uses an already downloaded Overpass answer
 //   node tools/build-map.mjs --save raw-map.json  -> downloads and keeps the raw answer as well
 //
-// The outline of the district lives in tools/district.json, the same file build-data.mjs reads.
+// The outlines of the districts live in tools/district.json, the same file build-data.mjs reads.
+// The drawing covers all of them together.
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { district, corners as poly, zoneAt, overpass } from './district.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const district = JSON.parse(await readFile(path.join(here, 'district.json'), 'utf8'));
-const poly = district.polygon;
 
-const PAD_M = 250; // how far beyond the outline the drawing goes
+const PAD_M = 250; // how far beyond the outlines the drawing goes
 const Q = 2e-6; // one unit of the stored coordinates, in degrees (about 0.2 m)
 
 const lats = poly.map((p) => p[0]), lons = poly.map((p) => p[1]);
@@ -53,22 +53,7 @@ async function download() {
   nwr["addr:housenumber"](${bbox});
 );
 out body geom;`;
-  const endpoints = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
-  for (const ep of endpoints) {
-    try {
-      const r = await fetch(ep, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'district-data-builder/1.0' },
-        body: 'data=' + encodeURIComponent(query),
-        signal: AbortSignal.timeout(220000),
-      });
-      if (r.ok) return await r.text();
-      console.error(ep, 'HTTP', r.status);
-    } catch (e) {
-      console.error(ep, String(e));
-    }
-  }
-  throw new Error('Overpass is not reachable');
+  return overpass(query, 220000);
 }
 
 const args = process.argv.slice(2);
@@ -604,6 +589,7 @@ const inBox = (p) => p[0] >= 0 && p[0] <= W && p[1] >= 0 && p[1] <= H;
 const out = {
   v: 1,
   name: district.name,
+  rev: district.rev || 1, // the revision of the outlines, as in data/district.json
   generated: new Date().toISOString().slice(0, 10),
   source: '© OpenStreetMap contributors, ODbL',
   o: [+LAT0.toFixed(7), +LON0.toFixed(7)],
@@ -663,6 +649,16 @@ if (base) {
       a[2] = +lon.toFixed(6);
     }
   }
+  // The district of a house is told by the point the app shows, so it is worked out anew for the moved points.
+  let turned = 0;
+  for (const st of base.streets) {
+    st.a = st.a.map((a) => {
+      const zone = zoneAt(a[1], a[2]);
+      if (zone !== (a[4] || a[3])) turned++;
+      return zone > 1 ? [a[0], a[1], a[2], 0, zone] : [a[0], a[1], a[2], zone];
+    });
+  }
+  if (turned) console.log(`  ${turned} addresses changed their district with the move`);
   await writeFile(baseFile, JSON.stringify(base));
   console.log(`Address base ${baseFile}: ${all} addresses, ${moved} moved onto their houses (the farthest by ${Math.round(farthest)} m), ${unknown} not on the drawing`);
 }

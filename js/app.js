@@ -5,7 +5,7 @@ import { resolveFields } from './matcher.js';
 import { parseAnyAddress, houseReadings, ownRows, choosePlace, ownStreet, nextDoors, sameStreet, nearStreet, plainStreet, tidyNum, tidyPostcode } from './away.js';
 import { readOnPhone } from './reader.js';
 import { groupStops, stopKey, pickClusters, optimizeOrder, matrixOf, pathLength } from './planner.js';
-import { dist, distToPolygon, bounds } from './geo.js';
+import { dist, bounds } from './geo.js';
 import { store } from './store.js';
 import { aiRead, checkModel, warmLocalOcr, MODELS } from './ocr.js';
 import { registryFind, osmFind, osmAbout, roadMatrix, roadLegs } from './services.js';
@@ -16,7 +16,11 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 5;
+const VERSION = 6;
+// The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
+// which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
+// change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
+const DATA = 2;
 
 const $ = (id) => document.getElementById(id);
 // a number never parts from its word at a line break: "550 м", "5 пачек"
@@ -60,8 +64,10 @@ function applyTheme() {
 // ---------- notes ----------
 
 /** The courier's own note for a house: door code, entrance, floor. It outlives the parcels. */
-// The key of a house is the key of its stop: for a stop ({ key }), for a parcel ({ s, n }), for a house picked on the map ({ street, num }).
-const noteKey = (x) => x.key || (x.s !== undefined ? stopKey(x) : x.street + '|' + (x.num ?? ''));
+// The key of a house is the key of its stop: for a stop ({ key }), for a parcel ({ s, n }), for a house picked on the
+// map ({ street, num, lat, lon }), which is keyed as a parcel for it would be: a house of the district next door
+// stands under another key than a house of the courier's own.
+const noteKey = (x) => x.key || (x.s !== undefined ? stopKey(x) : x.lat === undefined ? x.street + '|' + (x.num ?? '') : stopKey(sided({ s: x.street, n: x.num ?? '', c: '', pc: '', lat: x.lat, lon: x.lon })));
 const noteOf = (x) => state.notes[noteKey(x)] || '';
 
 function openNote(where, after) {
@@ -96,7 +102,9 @@ const noteChip = (where, after) => {
 };
 
 /** What the map knows about the entrances of a house: [[ref, flats, lat, lon], ...] or null. */
-const doorsOf = (where) => (plan && plan.flats[noteKey(where)]) || null;
+// The drawing knows the houses of the districts by street and number. A house from across the town may bear
+// the same street and number as one of them: it has no entrances here.
+const doorsOf = (where) => (plan && (!where.far || where.zone) && !(where.c || where.city) && plan.flats[(where.s ?? where.street) + '|' + (where.n ?? where.num ?? '')]) || null;
 
 /** The entrances of a house as a row of small tags; the ones that lead to these flats are marked. */
 function doorTags(where, apts = []) {
@@ -116,11 +124,37 @@ const place = (x) => {
 };
 // Further than this beyond the outline a house is not "by the border" any more: the parcel is not of the district.
 const NEAR = 400;
-const isFar = (lat, lon) => !db.isInside(lat, lon) && distToPolygon([lat, lon], db.polygon) > NEAR;
+/**
+ * How a point stands to the courier's districts: { zone, out, far }. zone: the id of the known district it lies
+ * in ('' for none); out: it is not in a district of the courier's; far: it is not "by the border" either, which
+ * a house of another known district never is, however close it stands.
+ */
+function sideAt(lat, lon, rough = false) {
+  // a mark that only shows about where a house is cannot tell which district the house is of:
+  // it is judged as before there were two of them, by how far it lies from the courier's own
+  const zone = rough ? '' : db.zoneAt(lat, lon);
+  if (db.isHome(zone)) return { zone, out: false, far: false };
+  const inside = db.isInside(lat, lon);
+  return { zone, out: !inside, far: !!zone || (!inside && db.distToHome(lat, lon) > NEAR) };
+}
+const isFar = (lat, lon) => sideAt(lat, lon).far;
 const NOT_OURS = 'не из твоего района';
-/** Whose a parcel is: of the district ('home'), a house just beyond its outline ('edge'), not of it ('away'). */
-const sideOf = (p) => (p.far ? 'away' : p.out ? 'edge' : 'home');
-const SIDE = { home: 'Твой район', edge: 'У границы района', away: 'Не твой район' };
+/**
+ * Whose a parcel (or a stop) is: of the courier's district ('home'), a house just beyond its outline ('edge'),
+ * of the other district the app knows ('mate'), of neither ('away').
+ */
+const sideOf = (p) => (!p.out ? 'home' : !p.far ? 'edge' : p.zone ? 'mate' : 'away');
+/** The same in words, as the emblem says it. With two districts of one's own, the emblem names the district. */
+function sideText(p) {
+  const side = sideOf(p);
+  if (side === 'home') return db.home.length > 1 && p.zone ? `Район ${p.zone}` : 'Твой район';
+  if (side === 'edge') return 'У границы района';
+  return side === 'mate' ? `Не твой: район ${p.zone}` : 'Не твой район';
+}
+/** The colour of the emblem: a parcel of the other district is as little the courier's as one from across the town. */
+const sideTone = (p) => ({ home: 'home', edge: 'edge', mate: 'away', away: 'away' })[sideOf(p)];
+/** "Районы 1240 и 1250", "Район 1240": the courier's own. */
+const homeText = () => (db.home.length > 1 ? 'Районы ' : 'Район ') + db.home.join(' и ');
 // A house that nobody found: the parcel stands about where it is (p.rough says by what), so that it is on the map at all.
 const ROUGH = {
   near: 'метка примерная: у соседнего дома',
@@ -180,7 +214,7 @@ function fitSpot(spot, skip = null) {
   const pc = (about.find((p) => p.pc) || spot).pc || '';
   for (const p of about) {
     const before = keyOf(p);
-    Object.assign(p, { pc: p.pc || pc, lat: spot.lat, lon: spot.lon, approx: false, rough: '' });
+    Object.assign(p, { pc: p.pc || pc, lat: spot.lat, lon: spot.lon, approx: false, rough: '', ...sideAt(spot.lat, spot.lon) });
     rekey(p, before);
   }
   return { ...spot, pc };
@@ -205,11 +239,17 @@ function rekey(p, before) {
   else keys.splice(i === -1 ? keys.length : i + 1, 0, after);
 }
 
-/** c: the town, when it is not the district's own; far: the parcel is not of the district at all; pc: the postcode of such a house. */
+/** The spot with its side told by where it lies: whoever found the house, the outlines decide whose it is. */
+const sided = (spot) => ({ ...spot, ...sideAt(spot.lat, spot.lon, !!spot.rough) });
+
+/**
+ * c: the town, when it is not the district's own; out, far: the parcel is not of the courier's district, not even
+ * by its border; zone: the known district the house lies in; pc: the postcode of a house that is not the courier's.
+ */
 function addParcel(spot) {
   if (!state.parcels.length) state.seq = 0;
-  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out = false, far = false, code = '' } = fitSpot({ c: '', pc: '', ...spot });
-  const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), no: ++state.seq, s, n, apt, c, pc, lat, lon, st: 'pool', approx, rough, out, far, code, t: Date.now() };
+  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out, far, zone, code = '' } = sided(fitSpot(sided({ c: '', pc: '', ...spot })));
+  const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), no: ++state.seq, s, n, apt, c, pc, lat, lon, st: 'pool', approx, rough, out, far, zone, code, t: Date.now() };
   // a parcel for an address that is already in the run goes with it
   if (state.run && state.run.keys.includes(keyOf(p))) p.st = 'run';
   state.parcels.push(p);
@@ -219,11 +259,28 @@ function addParcel(spot) {
 /** The address of a parcel is set right: it keeps its number, and the run follows it to the new place. */
 function moveParcel(p, spot) {
   const before = keyOf(p);
-  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out = false, far = false } = fitSpot({ c: '', pc: '', ...spot }, p);
-  Object.assign(p, { s, n, apt, c, pc, lat, lon, approx, rough, out, far });
+  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out, far, zone } = sided(fitSpot(sided({ c: '', pc: '', ...spot }), p));
+  Object.assign(p, { s, n, apt, c, pc, lat, lon, approx, rough, out, far, zone });
   rekey(p, before);
   if (state.run && p.st === 'pool' && state.run.keys.includes(keyOf(p))) p.st = 'run';
   return p;
+}
+
+/**
+ * The outlines, or the courier's choice of district, may have changed since a parcel was put on the map:
+ * whose it is gets told anew from where it stands. The run and the notes follow a stop whose key changes with it.
+ */
+function reflag() {
+  let changed = false;
+  for (const p of state.parcels) {
+    const side = sideAt(p.lat, p.lon, !!p.rough);
+    if ((p.zone || '') === side.zone && !!p.out === side.out && !!p.far === side.far) continue;
+    const before = keyOf(p);
+    Object.assign(p, side);
+    rekey(p, before);
+    changed = true;
+  }
+  return changed;
 }
 
 /** The parcel a label has on the map already, when it is there to have its address set right. */
@@ -236,7 +293,14 @@ function put(job, spot) {
   return old ? moveParcel(old, spot) : addParcel({ ...spot, code: job ? job.code : '' });
 }
 
-const fromCand = (c) => ({ s: c.street.name, n: c.num, apt: c.apt || '', lat: c.entry.lat, lon: c.entry.lon, out: !c.entry.inside });
+const fromCand = (c) => sided({ s: c.street.name, n: c.num, apt: c.apt || '', lat: c.entry.lat, lon: c.entry.lon });
+/** What an address of the base is worth saying about in a list: '' for a house of the courier's own district. */
+function entryNote(entry) {
+  const side = sideAt(entry.lat, entry.lon);
+  if (!side.out) return '';
+  if (!side.far) return 'у границы района';
+  return side.zone ? `район ${side.zone}, не твой` : 'не твой район';
+}
 const plain = (c) => ({ s: c.street.name, n: c.num || '', apt: c.apt || '', known: !!c.entry });
 function candOf(o) {
   const street = db.byName.get(o.s);
@@ -527,7 +591,7 @@ async function settle(job, res) {
     job.note = 'Ищу дом в реестре';
     renderFeed();
     const hit = await findInRegistry(best.street.name, best.num).catch(() => 'offline');
-    if (hit && hit !== 'offline') return accept(job, { s: best.street.name, n: best.num, apt: best.apt || '', lat: hit.lat, lon: hit.lon, out: !hit.inside }, 'дом нашёл в реестре');
+    if (hit && hit !== 'offline') return accept(job, { s: best.street.name, n: best.num, apt: best.apt || '', lat: hit.lat, lon: hit.lon }, 'дом нашёл в реестре');
     registry = hit === 'offline' ? 'offline' : 'miss';
   }
 
@@ -620,10 +684,12 @@ async function findAway({ street, houses, city = '', postcode = '', loose = fals
 /** A found place as the spot of a parcel. Close to the district it is one of its houses; further away, a stranger. */
 function spotOf(got) {
   const r = got.place;
-  const stranger = isFar(r.lat, r.lon);
-  // by the border the street may be one of the district's, spelled its way ("Polna" is not "Dolna", though)
+  const side = sideAt(r.lat, r.lon);
+  // a house from across the town is told apart by its postcode; one of a district the app knows, by street and number
+  const stranger = side.far && !side.zone;
+  // in the districts and by their border the street may be one the base has, spelled its way ("Polna" is not "Dolna", though)
   const own = stranger ? null : db.findStreet(r.street);
-  return { s: own && sameStreet(own.street.name, r.street) ? own.street.name : plainStreet(r.street), n: tidyNum(r.number), apt: got.house.apt || '', c: db.isHomeCity(r.city) ? '' : r.city, pc: stranger ? tidyPostcode(r.code) : '', lat: r.lat, lon: r.lon, out: !db.isInside(r.lat, r.lon), far: stranger };
+  return { s: own && sameStreet(own.street.name, r.street) ? own.street.name : plainStreet(r.street), n: tidyNum(r.number), apt: got.house.apt || '', c: db.isHomeCity(r.city) ? '' : r.city, pc: stranger ? tidyPostcode(r.code) : '', lat: r.lat, lon: r.lon, ...side };
 }
 
 /**
@@ -692,8 +758,7 @@ function roughSpot(a, about) {
     lon: about.lon,
     approx: true,
     rough: about.rough,
-    out: !db.isInside(about.lat, about.lon),
-    far: isFar(about.lat, about.lon),
+    ...sideAt(about.lat, about.lon, true),
   };
 }
 
@@ -806,7 +871,7 @@ function foreign(job, why) {
   signal('bad');
   const fix = { icon: 'pen', go: () => openFix(job) };
   if (why === 'home' || why === 'doubt') showStamp('edge', 'Проверь адрес', job.note.replace('. Проверь адрес', ''), fix);
-  else showStamp('away', SIDE.away, job.note.replace('Не из твоего района. ', ''), fix);
+  else showStamp('away', 'Не твой район', job.note.replace('Не из твоего района. ', ''), fix);
 }
 
 /** Is this stop the address that a label of another district names? */
@@ -849,8 +914,7 @@ function finish(job, p, note = '') {
   if (!job.rough && !job.check) job.thumb = '';
   // a stranger is worth a look at the screen even though it went onto the map by itself
   signal(p.far ? 'ask' : 'ok');
-  const side = sideOf(p);
-  showStamp(side, SIDE[side], label(p), { icon: 'map', go: () => showParcel(p) }, p.no);
+  showStamp(sideTone(p), sideText(p), label(p), { icon: 'map', go: () => showParcel(p) }, p.no);
 }
 
 function failed(job, note) {
@@ -921,8 +985,10 @@ function verdict(job, res) {
   }
   const where = place({ s: best.street.name, n: best.num });
   const stops = runStops();
-  let stop = stops.find((s) => s.key === best.street.name + '|' + best.num) || null;
-  let why = `${where} не в рейсе`;
+  // a house of the other district stands in the run under the key of a parcel that is not the courier's
+  const wanted = best.entry ? keyOf(fromCand(best)) : best.street.name + '|' + best.num;
+  let stop = stops.find((s) => s.key === wanted) || null;
+  let why = best.entry && !best.entry.inside && best.entry.zone ? `${where}: район ${best.entry.zone}, не твой` : `${where} не в рейсе`;
   if (best.pcBad && best.pc) {
     // a postcode from elsewhere: the label may name a house of another district that is known here as a stranger
     const asks = namesakeAsks(job, res);
@@ -972,9 +1038,9 @@ async function findInRegistry(streetName, num, { anywhere = false, city = '' } =
     const got = norm(r.street).replace(STREET_PREFIX, '');
     if (got !== want && got.split(' ').pop() !== tail) continue;
     if (fold(r.number).replace(/\s+/g, '') !== wantNum) continue;
-    const inside = db.isInside(r.lat, r.lon);
-    if (!anywhere && !inside && distToPolygon([r.lat, r.lon], db.polygon) > 400) continue;
-    return { lat: r.lat, lon: r.lon, inside };
+    // a street of the base runs through the districts the app knows: a house of it far from all of them is a namesake
+    if (!anywhere && !db.zoneAt(r.lat, r.lon) && db.distToZones(r.lat, r.lon) > NEAR) continue;
+    return { lat: r.lat, lon: r.lon, inside: db.isInside(r.lat, r.lon) };
   }
   return null;
 }
@@ -1027,17 +1093,18 @@ function jobRow(job) {
   else if (job.state === 'dup') act = button('Решить', () => openFix(job));
   // A parcel that is on the map wears its emblem: its number on the colour of its side. A tap on it opens the map there.
   const p = job.state === 'ok' && job.parcelId ? state.parcels.find((x) => x.id === job.parcelId) || null : null;
-  const side = p ? sideOf(p) : '';
+  const side = p ? sideTone(p) : '';
+  const whose = p ? sideText(p) : '';
   const toMap = p ? () => showParcel(p) : null;
   return h(
     'div',
     { class: 'job ' + job.state + (job.state === 'ok' && job.far ? ' stranger' : '') },
-    p ? h('button', { class: 'job-pin ' + side, type: 'button', 'aria-label': `Пачка ${p.no}: ${SIDE[side]}. Показать на карте`, onclick: toMap }, String(p.no)) : h('div', { class: 'job-mark' }, mark ? icon(mark, 22) : null),
+    p ? h('button', { class: 'job-pin ' + side, type: 'button', 'aria-label': `Пачка ${p.no}: ${whose}. Показать на карте`, onclick: toMap }, String(p.no)) : h('div', { class: 'job-mark' }, mark ? icon(mark, 22) : null),
     h(
       'div',
       { class: 'job-text' + (p ? ' tap' : ''), onclick: toMap },
       h('div', { class: 'job-title' }, job.title),
-      p ? h('div', { class: 'job-note' }, h('span', { class: 'side ' + side }, SIDE[side]), job.note ? ' ' + job.note : null) : job.note ? h('div', { class: 'job-note' }, job.note) : null,
+      p ? h('div', { class: 'job-note' }, h('span', { class: 'side ' + side }, whose), job.note ? ' ' + job.note : null) : job.note ? h('div', { class: 'job-note' }, job.note) : null,
     ),
     act,
   );
@@ -1165,7 +1232,7 @@ function fixOptions(job, input, refresh) {
     const k = c.street.name + '|' + c.num + '|' + (c.apt || '');
     if (seen.has(k)) return;
     seen.add(k);
-    add(label({ s: c.street.name, n: c.num, apt: c.apt }), small || (c.entry.inside ? '' : 'у границы района'), () => settled(job, put(job, fromCand(c))));
+    add(label({ s: c.street.name, n: c.num, apt: c.apt }), small || entryNote(c.entry), () => settled(job, put(job, fromCand(c))));
   };
   const mine = !!job && q === job.guess; // the field still shows what the reader read
   const any = parseAnyAddress(q);
@@ -1183,7 +1250,7 @@ function fixOptions(job, input, refresh) {
 
   // several places fit the address equally well: the person chooses, the nearest to the district first
   const many = offered && offered.q === q ? offered.places : mine && job.places ? job.places : null;
-  const off = (pl) => (db.isInside(pl.lat, pl.lon) ? 0 : distToPolygon([pl.lat, pl.lon], db.polygon));
+  const off = (pl) => (db.isInside(pl.lat, pl.lon) ? 0 : db.distToHome(pl.lat, pl.lon));
   for (const pl of [...(many || [])].sort((x, y) => off(x) - off(y))) {
     const spot = spotOf({ place: pl, house: { num: pl.number, apt: pl.apt || '' } });
     const where = off(pl) ? `${far(off(pl))} от района` : 'в твоём районе';
@@ -1296,6 +1363,7 @@ let planTiles = null;
 let osmTiles = null;
 let wash = null;
 let outline = null;
+let neighbours = null; // the outlines of the districts the app knows that are not the courier's
 
 function ensureMap() {
   if (map) return true;
@@ -1307,8 +1375,12 @@ function ensureMap() {
   osmTiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, crossOrigin: 'anonymous', className: 'osm-tiles' });
   // everything outside the district is dimmed, its outline is drawn in the colour of the run
   const world = [[85, -179], [85, 179], [-85, 179], [-85, -179]];
-  wash = L.polygon([world, db.polygon], { stroke: false, fillOpacity: 0.55, interactive: false }).addTo(map);
-  outline = L.polygon(db.polygon, { weight: 3, fill: false, interactive: false, dashArray: '2 7', lineCap: 'round' }).addTo(map);
+  wash = L.polygon([world, ...db.rings], { stroke: false, fillOpacity: 0.55, interactive: false }).addTo(map);
+  // the district next door is drawn too, thinner and grey: a parcel for it is somebody else's, but it is good to see where
+  const others = db.zones.filter((z) => !db.isHome(z.id));
+  neighbours = L.polygon(others.map((z) => [z.polygon]), { weight: 2, fill: false, interactive: false, dashArray: '1 6', lineCap: 'round' });
+  if (others.length) neighbours.addTo(map);
+  outline = L.polygon(db.rings.map((r) => [r]), { weight: 3, fill: false, interactive: false, dashArray: '2 7', lineCap: 'round' }).addTo(map);
   lineLayer = L.layerGroup().addTo(map);
   pinLayer = L.layerGroup().addTo(map);
   meLayer = L.layerGroup().addTo(map);
@@ -1346,7 +1418,7 @@ function ensureMap() {
       renderMap();
     }
   });
-  map.fitBounds(bounds(db.polygon), { padding: [14, 14] });
+  map.fitBounds(bounds(db.rings.flat()), { padding: [14, 14] });
   paintMap();
   syncBase();
   return true;
@@ -1359,7 +1431,9 @@ function showHouse(street, num, spot, { move = true } = {}) {
   // where the parcels of this house are put, when the address base knows the house
   const [lat, lon] = entry ? [entry.lat, entry.lon] : spot;
   // the ring stays on the building that was touched: one address may be written on several buildings
-  found = { street, num, lat, lon, ring: spot, known: !!entry, out: entry ? !entry.inside : !db.isInside(lat, lon) };
+  const side = sideAt(lat, lon);
+  const whose = !side.out ? '' : side.zone ? `дом района ${side.zone}, не твоего` : side.far ? 'дом не из твоего района' : 'дом за границей района';
+  found = { street, num, lat, lon, ring: spot, known: !!entry, out: side.out, whose };
   pick = null;
   if (tab !== 'map') setTab('map');
   if (!map) return;
@@ -1401,7 +1475,7 @@ function openFind() {
     const rows = [];
     for (const s of db.suggest(q, 8)) {
       if (s.entry) {
-        const note = state.notes[s.street.name + '|' + s.num] || (s.entry.inside ? '' : 'у границы района');
+        const note = state.notes[keyOf(fromCand(s))] || entryNote(s.entry);
         rows.push(h('button', { class: 'opt', type: 'button', onclick: () => { closeSheet(); showHouse(s.street.name, s.num, [s.entry.lat, s.entry.lon]); } }, place({ s: s.street.name, n: s.num }), note ? h('small', null, note) : null));
       } else {
         const n = s.street.nums.size;
@@ -1463,6 +1537,7 @@ function paintMap() {
   const dark = document.documentElement.dataset.theme === 'dark';
   wash.setStyle({ fillColor: dark ? '#0c0f14' : '#eef1f5' });
   outline.setStyle({ color: dark ? '#ff8a33' : '#ff6a00' });
+  neighbours.setStyle({ color: dark ? '#9aa4b2' : '#5b6675' });
   if (plan) {
     plan.setTheme(dark ? 'dark' : 'light');
     repaintPlan();
@@ -1478,9 +1553,7 @@ function repaintPlan() {
 
 async function loadPlan() {
   try {
-    const res = await fetch('./data/map.json');
-    if (!res.ok) return;
-    plan = new Plan(await res.json(), { polygon: db.polygon });
+    plan = new Plan(await loadData('./data/map.json', [1500, 3000, 6000]), { rings: db.rings });
   } catch {
     return;
   }
@@ -1510,7 +1583,7 @@ function showMap() {
       // a run under way is what the map is opened for; without one, the whole district with the heap on it
       const left = runStops().filter((s) => !s.done);
       if (left.length) fitStops(left);
-      else map.fitBounds(bounds(db.polygon), { padding: [14, 14] });
+      else map.fitBounds(bounds(db.rings.flat()), { padding: [14, 14] });
     }
   });
 }
@@ -1533,7 +1606,7 @@ function locate() {
 }
 
 function panToMe() {
-  const away = db.isInside(me.lat, me.lon) ? 0 : distToPolygon([me.lat, me.lon], db.polygon);
+  const away = db.isInside(me.lat, me.lon) ? 0 : db.distToHome(me.lat, me.lon);
   if (away > 3000) toast(`Ты в ${far(away)} от района`);
   map.setView([me.lat, me.lon], Math.max(map.getZoom(), away > 3000 ? 13 : 16));
 }
@@ -1641,7 +1714,7 @@ function renderPanel() {
   if (found && !placing) {
     const here = state.parcels.filter((p) => keyOf(p) === noteKey(found) && p.st !== 'done');
     const again = () => renderMap();
-    const info = [found.known ? '' : 'этого дома нет в базе района', found.out ? 'дом за границей района' : '', here.length ? `здесь ${packs(here.length)}` + (here.some((p) => p.st === 'run') ? ' из рейса' : ' из кучи') : ''].filter(Boolean).join(', ');
+    const info = [found.known ? '' : 'этого дома нет в базе района', found.whose, here.length ? `здесь ${packs(here.length)}` + (here.some((p) => p.st === 'run') ? ' из рейса' : ' из кучи') : ''].filter(Boolean).join(', ');
     fill(panel,
       h('div', { class: 'panel-head' }, h('div', { class: 'panel-title' }, place(found)), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Закрыть', onclick: () => { found = null; renderMap(); } }, icon('close', 22))),
       info ? h('p', { class: 'hint' }, info.charAt(0).toUpperCase() + info.slice(1)) : null,
@@ -1733,9 +1806,9 @@ function renderPanel() {
 
 /** One more parcel for the house that is picked on the map: no photo, no typing. */
 function addAtFound() {
-  const { street, num, lat, lon, out } = found;
-  const p = addParcel({ s: street, n: num, lat, lon, out });
-  jobs.unshift({ id: ++jobSeq, state: 'ok', title: label(p), note: `пачка ${p.no}` + (p.st === 'run' ? ', сразу в рейс' : ''), parcelId: p.id, thumb: '', guess: '', options: [], code: '' });
+  const { street, num, lat, lon } = found;
+  const p = addParcel({ s: street, n: num, lat, lon });
+  jobs.unshift({ id: ++jobSeq, state: 'ok', title: label(p), note: `пачка ${p.no}` + (p.st === 'run' ? ', сразу в рейс' : ''), parcelId: p.id, far: !!p.far, thumb: '', guess: '', options: [], code: '' });
   trimJobs();
   signal('ok');
   commit();
@@ -1785,7 +1858,7 @@ function placeHere() {
   const c = map.getCenter();
   const { s, n, apt, c: town, job } = placing;
   placing = null;
-  const p = put(job, { s, n, apt, c: town || '', lat: c.lat, lon: c.lng, approx: true, out: !db.isInside(c.lat, c.lng), far: isFar(c.lat, c.lng) });
+  const p = put(job, { s, n, apt, c: town || '', lat: c.lat, lon: c.lng, approx: true, ...sideAt(c.lat, c.lng) });
   // the label may have been thrown away while the point was being put: then the parcel gets a row of its own
   settled(job && (jobs.includes(job) || job.parcelId === p.id) ? job : null, p);
 }
@@ -1826,7 +1899,10 @@ function openStop(key) {
   const stop = inRun || groupStops(poolParcels()).find((s) => s.key === key);
   if (!stop) return;
   const body = [];
-  if (stop.far) body.push(h('p', { class: 'state bad' }, `Не из твоего района: ${stop.rough ? 'примерно ' : ''}${far(distToPolygon([stop.lat, stop.lon], db.polygon))} от его границы` + (stop.pc && stop.num ? `, ${pcText(stop.pc)}.` : '.')));
+  if (stop.far) {
+    const whose = stop.zone ? `это район ${stop.zone}` + (db.routeOf(stop.zone) ? `, трасса ${db.routeOf(stop.zone)}` : '') : `${stop.rough ? 'примерно ' : ''}${far(db.distToHome(stop.lat, stop.lon))} от его границы`;
+    body.push(h('p', { class: 'state bad' }, `Не из твоего района: ${whose}` + (stop.pc && stop.num ? `, ${pcText(stop.pc)}.` : '.')));
+  }
   const notes = [inRun ? `Остановка ${inRun.no} в рейсе` : '', roughText(stop), stop.out && !stop.far ? 'дом у границы района' : ''].filter(Boolean);
   if (notes.length) body.push(h('p', { class: 'hint' }, notes.join(', ').replace(/^./, (c) => c.toUpperCase())));
   const fix = (p) => h('button', { class: 'job-act', type: 'button', onclick: () => { closeSheet(); openFix(jobOf(p)); } }, 'Уточнить');
@@ -2016,7 +2092,7 @@ function renderRun() {
   const again = () => renderRun();
   const meta = (s) => packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (roughText(s) ? '. ' + roughText(s).replace(/^./, (c) => c.toUpperCase()) : '');
   // a stop that is not of the district says so in the same red as on the map
-  const alien = (s) => (s.far ? h('span', { class: 'stop-far' }, icon('away', 16), 'Не из твоего района' + (s.pc && s.num ? ', ' + pcText(s.pc) : '')) : null);
+  const alien = (s) => (s.far ? h('span', { class: 'stop-far' }, icon('away', 16), (s.zone ? `Не твой: район ${s.zone}` : 'Не из твоего района') + (s.pc && s.num ? ', ' + pcText(s.pc) : '')) : null);
   const flats = (s) => s.parcels.map((p) => p.apt);
   const addNote = (s) => h('button', { class: 'link', type: 'button', onclick: () => openNote(s, again) }, 'Добавить заметку: код, подъезд, этаж');
   // a stop that stands only about where its house is: the address can be set right from here
@@ -2242,6 +2318,13 @@ function openSettings() {
   const noted = Object.keys(state.notes).length;
   const offline = h('p', { class: 'hint', role: 'status' }, 'Чтение на телефоне скачивается один раз, около 4 МБ, и потом работает без интернета.');
   const body = [
+    db.zones.length > 1
+      ? block(
+          'Мой район',
+          seg('Мой район', db.home.length > 1 ? 'both' : db.home[0], [...db.zones.map((z) => [z.id, z.id]), ['both', 'Оба']], (v) => setHome(v === 'both' ? db.zones.map((z) => z.id) : [v])),
+          h('p', { class: 'hint' }, db.zones.map((z) => `Район ${z.id}: на этикетках трасса ${z.route}.`).join(' ') + ' Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает.'),
+        )
+      : null,
     block(
       'Вид',
       seg('Тема', state.settings.theme, [['auto', 'Как в телефоне'], ['light', 'Светлая'], ['dark', 'Тёмная']], (v) => { state.settings.theme = v; store.save(state); applyTheme(); }),
@@ -2317,10 +2400,51 @@ function openSettings() {
     block(
       '',
       h('button', { class: 'btn danger wide', type: 'button', onclick: () => ask({ title: 'Стереть всё', text: `Сотрутся все пачки (${state.parcels.length}) и рейс. Ключ, настройки и заметки останутся.`, yes: 'Стереть пачки и рейс', danger: true, then: wipe }) }, 'Стереть все пачки и рейс'),
-      h('p', { class: 'hint' }, `Район ${db.name}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK. Пачки хранятся только в этом телефоне.`),
+      h('p', { class: 'hint' }, `В базе ${db.zones.length > 1 ? 'районы ' + db.zones.map((z) => z.id).join(' и ') : 'район ' + db.zones[0].id}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK. Пачки хранятся только в этом телефоне.`),
     ),
   );
   openSheet({ title: 'Настройки', body });
+}
+
+/**
+ * The courier's own districts change: every parcel is told anew whose it is, and the app starts over,
+ * so that the outline, the dimming of the map and the numbers of the houses follow.
+ */
+function setHome(ids) {
+  const same = ids.length === db.home.length && ids.every((id) => db.home.includes(id));
+  const first = !Array.isArray(state.settings.home);
+  state.settings.home = ids;
+  const said = (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + ids.join(' и ') + '.' + (first ? ' Сменить можно в настройках.' : '');
+  if (same) {
+    store.save(state);
+    if (first) toast(said, 'good');
+    return;
+  }
+  db.setHome(ids);
+  reflag();
+  commit();
+  // said once more after the app has started over
+  try {
+    sessionStorage.setItem(HELLO, said);
+  } catch {}
+  location.reload();
+}
+const HELLO = 'paczki.hello';
+
+/** Asked once, when the base holds more than one district and the courier has not said which is theirs. */
+function askHome() {
+  const choose = (ids) => {
+    closeSheet();
+    setHome(ids);
+  };
+  openSheet({
+    title: 'Какой район твой?',
+    body: [
+      h('p', { class: 'hint' }, 'По нему приложение скажет про каждую пачку: твой район или нет.'),
+      ...db.zones.map((z) => h('button', { class: 'opt', type: 'button', onclick: () => choose([z.id]) }, `Район ${z.id}`, h('small', null, `на этикетках трасса ${z.route}`))),
+      h('button', { class: 'opt', type: 'button', onclick: () => choose(db.zones.map((z) => z.id)) }, 'Оба района', h('small', null, 'развожу и тот, и другой')),
+    ],
+  });
 }
 
 function wipe() {
@@ -2410,7 +2534,7 @@ function bind() {
   $('fit-btn').addEventListener('click', () => {
     if (!ensureMap()) return;
     const stops = [...groupStops(poolParcels()), ...runStops()];
-    map.fitBounds(bounds([...db.polygon, ...stops.map((s) => [s.lat, s.lon])]), { padding: [14, 14] });
+    map.fitBounds(bounds([...db.rings.flat(), ...stops.map((s) => [s.lat, s.lon])]), { padding: [14, 14] });
   });
   $('file').addEventListener('change', async (e) => {
     const files = [...e.target.files];
@@ -2454,25 +2578,58 @@ function bind() {
   });
 }
 
+/**
+ * The addresses and the drawing are kept by the phone and renewed behind the scenes: right after a release the
+ * app is handed the copy of the build before, while the new one is on its way. Asked again a moment later,
+ * the phone has it. → the parsed file, the newest that could be had; offline, the one at hand.
+ */
+async function loadData(url, waits, onWait = null) {
+  const get = async () => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(String(res.status));
+    return res.json();
+  };
+  let data = await get();
+  for (const ms of waits) {
+    if ((data.rev || 0) >= DATA || navigator.onLine === false) break;
+    if (onWait) onWait();
+    await new Promise((r) => setTimeout(r, ms));
+    try {
+      data = await get();
+    } catch {
+      break;
+    }
+  }
+  return data;
+}
+
 async function boot() {
   state = store.load();
   setSound(state.settings.sound);
   applyTheme();
   try {
-    const res = await fetch('./data/district.json');
-    if (!res.ok) throw new Error(String(res.status));
-    db = new AddressDb(await res.json());
+    const json = await loadData('./data/district.json', [900, 1800, 3000], () => {
+      $('district').textContent = 'обновляю адреса';
+    });
+    db = new AddressDb(json, state.settings.home);
   } catch {
     fill($('app'), h('p', { class: 'fatal' }, 'База адресов не загрузилась. Проверь интернет и открой приложение ещё раз.'));
     return;
   }
-  $('district').textContent = db.name;
-  document.title = `Пачки ${db.name}`;
+  $('district').textContent = homeText();
+  // the outlines may have moved with a new build, and parcels kept from before do not say which district they are of
+  if (reflag()) store.save(state);
   jobs = state.todo.map((t) => ({ ...t, id: ++jobSeq, thumb: '', mode: 'add' }));
   bind();
   setTab(state.run ? 'run' : 'scan');
   loadPlan();
   setTimeout(retryAway, 1500);
+  if (db.zones.length > 1 && !Array.isArray(state.settings.home)) askHome();
+  try {
+    const hello = sessionStorage.getItem(HELLO);
+    sessionStorage.removeItem(HELLO);
+    if (hello) toast(hello, 'good');
+  } catch {}
 
   // for testing from the console: feed a photo (Blob or File) as if it had been shot, look at what the app holds
   window.paczki = { addPhoto: async (blob) => enqueue(await fileToCanvas(blob)), peek: () => ({ map, plan, planTiles, state }) };

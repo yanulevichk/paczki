@@ -1,7 +1,7 @@
 // The district's address base: every street with its house numbers and coordinates.
 // Street matching is deliberately closed-vocabulary: a label can only resolve to a street
 // that really exists in the district, which is what makes misread labels recoverable.
-import { inPolygon } from './geo.js';
+import { inPolygon, distToPolygon } from './geo.js';
 
 /** Upper-case and strip Polish diacritics, keeping punctuation and length-preserving where possible. */
 export function fold(s) {
@@ -102,18 +102,26 @@ export function parseHouse(rest, street) {
 }
 
 export class AddressDb {
-  constructor(data) {
+  /** data: the parsed data/district.json; home: the ids of the courier's own districts (the first one when none is given). */
+  constructor(data, home = null) {
     this.name = data.name;
     this.city = data.city;
-    this.polygon = data.polygon;
+    // The districts the base knows: [{ id, route, polygon }], route being the number printed on the labels.
+    // A base made before there were two districts holds a single outline, the one of 1240.
+    this.zones = Array.isArray(data.zones) && data.zones.length ? data.zones : [{ id: '1240', route: '1001', polygon: data.polygon }];
     this.postcodes = new Set();
     this.streets = data.streets.map((s, id) => {
       const nums = new Map();
-      for (const [num, lat, lon, inside] of s.a) nums.set(num, { num, lat, lon, inside: !!inside });
+      // [number, lat, lon, 1 when of the first district, the district counted from 1 when it is not the first]
+      for (const [num, lat, lon, first, nth] of s.a) {
+        const zone = this.zones[(nth || first || 0) - 1];
+        nums.set(num, { num, lat, lon, zone: zone ? zone.id : '', inside: false });
+      }
       for (const p of s.p) this.postcodes.add(p);
       return { id, name: s.n, key: norm(s.n).replace(STREET_PREFIX, ''), postcodes: new Set(s.p), nums, aliases: [] };
     });
     this.byName = new Map(this.streets.map((s) => [s.name, s]));
+    this.setHome(home);
 
     // Every street answers to its full name. A multi-word name ("Jurija Gagarina") also answers to
     // its last word ("Gagarina"), as labels usually print it, unless that word is ambiguous.
@@ -134,8 +142,50 @@ export class AddressDb {
     this.aliases = this.streets.flatMap((s) => s.aliases);
   }
 
+  /**
+   * Which of the districts are the courier's own. The others stay known: a house of theirs is named by its
+   * district, but it is not "inside". With nothing chosen the first district is the courier's.
+   */
+  setHome(ids) {
+    const known = this.zones.map((z) => z.id);
+    const mine = known.filter((id) => (ids || []).includes(id));
+    this.home = mine.length ? mine : [known[0]];
+    /** The outlines of the courier's districts. */
+    this.rings = this.zones.filter((z) => this.home.includes(z.id)).map((z) => z.polygon);
+    this.polygon = this.rings[0];
+    for (const s of this.streets) for (const e of s.nums.values()) e.inside = this.home.includes(e.zone);
+  }
+
+  /** The id of the district a point lies in, '' when it lies in none. */
+  zoneAt(lat, lon) {
+    const z = this.zones.find((x) => inPolygon([lat, lon], x.polygon));
+    return z ? z.id : '';
+  }
+
+  /** Is the district with this id one of the courier's own? */
+  isHome(id) {
+    return !!id && this.home.includes(id);
+  }
+
+  /** Is the point inside one of the courier's own districts? */
   isInside(lat, lon) {
-    return inPolygon([lat, lon], this.polygon);
+    return this.rings.some((r) => inPolygon([lat, lon], r));
+  }
+
+  /** Metres from a point to the nearest outline of the courier's districts. */
+  distToHome(lat, lon) {
+    return Math.min(...this.rings.map((r) => distToPolygon([lat, lon], r)));
+  }
+
+  /** Metres from a point to the nearest outline of any district the base knows. */
+  distToZones(lat, lon) {
+    return Math.min(...this.zones.map((z) => distToPolygon([lat, lon], z.polygon)));
+  }
+
+  /** The route number printed on the labels of a district, '' when the district is not known. */
+  routeOf(id) {
+    const z = this.zones.find((x) => x.id === id);
+    return z ? z.route || '' : '';
   }
 
   /** Is this postcode ("00-738") from the district or right next to it? Compared by its first four characters. */

@@ -116,8 +116,8 @@ const bucket = () => ({ green: [[], [], []], water: [], streams: [], lots: [], p
 const NESTED = new Set(['green', 'roads', 'build']);
 
 export class Plan {
-  /** data: the parsed data/map.json; polygon: the district outline, its houses get their numbers first. */
-  constructor(data, { polygon = null } = {}) {
+  /** data: the parsed data/map.json; rings (or one polygon): the outlines of the courier's districts, their houses get their numbers first. */
+  constructor(data, { polygon = null, rings = polygon ? [polygon] : null } = {}) {
     const [lat0, lon0] = data.o;
     const q = data.q;
     const lat1 = lat0 + data.size[1] * q, lon1 = lon0 + data.size[0] * q;
@@ -195,7 +195,7 @@ export class Plan {
     this.doors = data.doors.filter((d) => d[3]).map(([X, Y, dir, text]) => ({ ...point(X, Y), dir, text }));
     this.nums = data.nums.map(([X, Y, text, name]) => {
       const p = point(X, Y);
-      return { x: p.x, y: p.y, lat: p.lat, lon: p.lon, text, street: data.names[name] || '', home: polygon ? inPolygon([p.lat, p.lon], polygon) : true };
+      return { x: p.x, y: p.y, lat: p.lat, lon: p.lon, text, street: data.names[name] || '', home: rings ? rings.some((r) => inPolygon([p.lat, p.lon], r)) : true };
     });
     // the district's own houses are lettered first, their neighbours across the border get what room is left
     this.nums.sort((a, b) => Number(b.home) - Number(a.home));
@@ -279,10 +279,16 @@ export class Plan {
     return hit ? { street: hit.street, text: hit.text, lat: hit.lat, lon: hit.lon } : null;
   }
 
-  /** Where the number of this house is written on the drawing: [lat, lon] or null. */
-  spotOf(street, num) {
-    const n = this.nums.find((x) => x.street === street && x.text.split(',').includes(num));
-    return n ? [n.lat, n.lon] : null;
+  /**
+   * Where the number of this house is written on the drawing: [lat, lon] or null. An address that several
+   * far-apart buildings carry is written on each of them: `near` picks the one closest to that point.
+   */
+  spotOf(street, num, near = null) {
+    const all = this.nums.filter((x) => x.street === street && x.text.split(',').includes(num));
+    if (!all.length) return null;
+    const off = (x) => (x.lat - near[0]) ** 2 + ((x.lon - near[1]) * Math.cos((near[0] * Math.PI) / 180)) ** 2;
+    const n = near ? all.reduce((a, b) => (off(a) <= off(b) ? a : b)) : all[0];
+    return [n.lat, n.lon];
   }
 
   collect(v0, v1, v2, v3) {
