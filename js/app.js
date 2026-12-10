@@ -17,7 +17,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 8;
+const VERSION = 9;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -466,6 +466,7 @@ function shoot() {
   }
   // the label in sight has been taken by hand: the camera does not take it once more by itself
   if (sight) sight.shot = true;
+  taken = glance(canvas);
   blink();
   signal('shot');
   enqueue(canvas);
@@ -530,7 +531,11 @@ async function liveLook() {
   }
   const now = Date.now();
   if (sight && now - sight.at > GONE) sight = null;
-  if (!codes || !codes.sig) return;
+  if (!codes || !codes.sig) {
+    if (!sight || now - sight.at > 1500) liveText(frame, now);
+    return;
+  }
+  still = null; // a label with a code is taken by its code
   const same = sight && sight.sig === codes.sig && (!sight.track || !codes.track || sight.track === codes.track);
   if (!same) {
     sight = { sig: codes.sig, track: codes.track, since: now, at: now, shot: false, codes };
@@ -549,9 +554,61 @@ async function liveLook() {
   const canvas = grabFrame();
   if (!canvas || !liveWanted()) return;
   sight.shot = true;
+  taken = glance(canvas);
   blink();
   signal('shot');
-  enqueue(canvas, { seen: sight.codes, auto: true });
+  enqueue(canvas, { seen: sight.codes });
+}
+
+// A label whose code is covered or torn is caught by its text. The picture has to hold still for a moment
+// and to be another one than the last that was taken. Such a shot is read by the phone alone and makes no
+// noise: when no address comes out of it, nothing is said and nothing is left in the list.
+const HOLD = 1200; // ms the picture has to hold still
+let still = null; // { look, since }: the picture as it has been holding
+let taken = null; // the picture that was taken last, by whatever way
+
+/** A picture shrunk to a few dozen grey dots: enough to tell that the camera moved or looks at something else. */
+function glance(canvas) {
+  const c = glance.c || (glance.c = document.createElement('canvas'));
+  c.width = 32;
+  c.height = 24;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(canvas, 0, 0, 32, 24);
+  const d = g.getImageData(0, 0, 32, 24).data;
+  const out = new Uint8Array(32 * 24);
+  for (let i = 0; i < out.length; i++) out[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+  return out;
+}
+
+/** How far two glances are apart, 0..255. */
+function apart(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+  return sum / a.length;
+}
+
+/** Something to read is in the picture: light and dark both, as on a printed label; not a wall, not the dark. */
+function inked(look) {
+  let lo = 255, hi = 0;
+  for (const v of look) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return hi - lo > 90 && hi > 140;
+}
+
+function liveText(frame, now) {
+  const look = glance(frame);
+  if (!still || apart(look, still.look) > 7) {
+    still = { look, since: now };
+    return;
+  }
+  if (now - still.since < HOLD) return;
+  if (!inked(look) || (taken && apart(look, taken) < 16)) return;
+  const canvas = grabFrame();
+  if (!canvas || !liveWanted()) return;
+  taken = look;
+  enqueue(canvas, { quiet: true });
 }
 
 async function toggleTorch() {
@@ -607,12 +664,18 @@ function aiFine() {
   clearTimeout(aiWake);
 }
 
-/** `seen`: the codes the live camera has read off this label already, see liveLook(). */
-function enqueue(canvas, { seen = null } = {}) {
-  const job = { id: ++jobSeq, state: 'reading', title: 'Читаю этикетку', note: '', why: '', thumb: thumbOf(canvas), mode: state.run ? scanMode : 'add', guess: '', options: [], read: null, code: '', sig: '' };
-  jobs.unshift(job);
-  trimJobs();
-  renderFeed();
+/**
+ * `seen`: the codes the live camera has read off this label already, see liveLook().
+ * `quiet`: the camera took the picture by its text alone, see liveText(): it joins the list only when an
+ * address of the base comes out of it, and Claude is never asked about it.
+ */
+function enqueue(canvas, { seen = null, quiet = false } = {}) {
+  const job = { id: ++jobSeq, state: 'reading', title: 'Читаю этикетку', note: '', why: '', thumb: thumbOf(canvas), mode: state.run ? scanMode : 'add', guess: '', options: [], read: null, code: '', sig: '', quiet };
+  if (!quiet) {
+    jobs.unshift(job);
+    trimJobs();
+    renderFeed();
+  }
   queue.push({ job, canvas, seen });
   pump();
 }
@@ -695,6 +758,13 @@ async function readLabel(job, canvas, seen = null) {
     job.code = codes.track;
     job.sig = codes.sig;
     const res = resolveCodes(codes, db);
+    if (res && job.quiet) {
+      if (twinOf(job)) return; // the camera still looks at a label it has taken
+      job.quiet = false;
+      jobs.unshift(job);
+      trimJobs();
+      blink();
+    }
     if (res) {
       job.read = res.read;
       count('code');
@@ -717,6 +787,24 @@ async function readLabel(job, canvas, seen = null) {
     }
   };
 
+  if (job.quiet) {
+    // the camera took this picture by itself, without a code in it: only a sure address counts, and only once
+    const phone = await readOnPhone(canvas, db);
+    if (!phoneSure(phone)) return;
+    if (!job.code) job.code = phone.code;
+    const g = phone.guesses && phone.guesses[0];
+    const key = phone.status === 'ok' ? norm(phone.best.street.name) + '|' + phone.best.num + '|' + (phone.best.apt || '') : norm(g.street) + '|' + g.houses[0].num + '|' + (g.houses[0].apt || '');
+    const now = Date.now();
+    if (twinOf(job) || now - (caught.get(key) || 0) < 180000) return;
+    caught.set(key, now);
+    job.quiet = false;
+    jobs.unshift(job);
+    trimJobs();
+    blink();
+    count('phone');
+    return settle(job, phone);
+  }
+
   let res = state.settings.engine === 'ai' ? await claude() : null;
   if (!res) {
     const phone = await readOnPhone(canvas, db);
@@ -729,6 +817,8 @@ async function readLabel(job, canvas, seen = null) {
   }
   await settle(job, res);
 }
+
+const caught = new Map(); // address → when the camera caught it by its text: the same label is not caught twice in a row
 
 /** The parcel this label was taken off before, if any. */
 function twinOf(job) {
@@ -1087,6 +1177,7 @@ function finish(job, p, note = '') {
 }
 
 function failed(job, note) {
+  if (job.quiet) return; // nobody asked for this picture: nothing is said of it
   job.state = 'fail';
   job.title = 'Адрес не прочитался';
   job.note = note;
@@ -1265,7 +1356,7 @@ function renderScan() {
 function renderFeed() {
   const feed = $('feed');
   feed.dataset.empty = state.settings.shoot !== false
-    ? 'Наведи камеру на этикетку и подержи: как только увижу её квадратный код, сниму сам и скажу, твоя пачка или нет. Если код заклеен или смят, нажми кнопку.'
+    ? 'Наведи камеру на этикетку и подержи секунду: сниму сам и скажу, твоя пачка или нет. Быстрее всего по квадратному коду; если он заклеен, прочитаю адрес по тексту. Не поймал: нажми кнопку.'
     : 'Наведи камеру на этикетку так, чтобы адрес и квадратный код попали в кадр, и нажми кнопку.';
   fill(feed, ...jobs.slice(0, 14).map(jobRow));
 }
@@ -2510,8 +2601,9 @@ function openSettings() {
     db.zones.length > 1
       ? block(
           'Мой район',
-          seg('Мой район', db.home.length > 1 ? 'both' : db.home[0], [...db.zones.map((z) => [z.id, z.id]), ['both', 'Оба']], (v) => setHome(v === 'both' ? db.zones.map((z) => z.id) : [v])),
-          h('p', { class: 'hint' }, db.zones.map((z) => `Район ${z.id}: на этикетках трасса ${z.route}.`).join(' ') + ' Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает.'),
+          h('p', { class: 'lead' }, Array.isArray(state.settings.home) ? (db.home.length > 1 ? 'Ты вошёл в районы ' : 'Ты вошёл в район ') + db.home.join(' и ') + '.' : 'Ты ещё не вошёл: пока твоим считается район ' + db.home.join(' и ') + '.'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, Array.isArray(state.settings.home) ? 'Войти в другой район' : 'Войти'),
+          h('p', { class: 'hint' }, 'Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает. Пачки в куче общие: после входа в другой район они остаются, меняется только то, какие из них твои.'),
         )
       : null,
     block(
@@ -2546,7 +2638,7 @@ function openSettings() {
       h('p', { class: 'hint' }, 'Одна этикетка через Claude стоит примерно: Opus 5.5 два цента, Sonnet 5.5 один цент, Haiku 5.5 меньше десятой цента. Если Opus или Sonnet откажется читать фото, запрос сам перейдёт к запасной модели.'),
       h('p', { class: 'hint' }, 'Сначала приложение читает квадратный код этикетки: в нём зашит адрес, это мгновенно, точно и бесплатно. Ниже выбор, кто читает этикетку, если код не разобрался.'),
       seg('Если код не прочитался', ['ai', 'local'].includes(state.settings.engine) ? state.settings.engine : 'auto', [['auto', 'Телефон, Claude в трудных случаях'], ['ai', 'Сразу Claude'], ['local', 'Только телефон']], (v) => { state.settings.engine = v; store.save(state); render(); }),
-      toggle('Снимать самому, когда виден код', state.settings.shoot !== false, (on) => {
+      toggle('Ловить этикетку самому, без кнопки',state.settings.shoot !== false, (on) => {
         state.settings.shoot = on;
         store.save(state);
         if (on) liveStart();
@@ -2629,20 +2721,42 @@ function setHome(ids) {
 }
 const HELLO = 'paczki.hello';
 
-/** Asked once, when the base holds more than one district and the courier has not said which is theirs. */
+/**
+ * The districts a typed line names: "1240" → ['1240'], "1240 1250" → both, in the order of the base.
+ * [] when the line names none, or anything that is not a district of the base.
+ */
+function zonesTyped(text) {
+  const words = String(text).split(/[^0-9A-Za-z]+/).filter(Boolean);
+  const known = db.zones.map((z) => z.id);
+  return words.length && words.every((w) => known.includes(w)) ? known.filter((id) => words.includes(id)) : [];
+}
+
+/**
+ * The way in: the courier types the number of their district, and the app shows that district as theirs.
+ * Asked when the base holds more than one district and nobody has entered yet, and from the settings.
+ * The number is a name, not a secret: the districts are in the open data of the site.
+ */
 function askHome() {
-  const choose = (ids) => {
+  const input = h('input', { id: 'home-input', type: 'text', inputmode: 'numeric', autocomplete: 'off', enterkeyhint: 'go', maxlength: '24', placeholder: 'Например, ' + db.zones[0].id });
+  const said = h('p', { class: 'hint', role: 'status' }, 'По району приложение скажет про каждую пачку: твоя или нет. Развозишь оба района: впиши оба номера через пробел.');
+  const enter = () => {
+    const ids = zonesTyped(input.value);
+    if (!ids.length) {
+      said.textContent = input.value.trim() ? 'Такого района в приложении нет. Проверь номер.' : 'Впиши номер своего района.';
+      input.focus();
+      return;
+    }
     closeSheet();
     setHome(ids);
   };
-  openSheet({
-    title: 'Какой район твой?',
-    body: [
-      h('p', { class: 'hint' }, 'По нему приложение скажет про каждую пачку: твой район или нет.'),
-      ...db.zones.map((z) => h('button', { class: 'opt', type: 'button', onclick: () => choose([z.id]) }, `Район ${z.id}`, h('small', null, `на этикетках трасса ${z.route}`))),
-      h('button', { class: 'opt', type: 'button', onclick: () => choose(db.zones.map((z) => z.id)) }, 'Оба района', h('small', null, 'развожу и тот, и другой')),
-    ],
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') enter();
   });
+  openSheet({
+    title: 'Вход',
+    body: [h('div', { class: 'field' }, h('label', { for: 'home-input' }, 'Номер твоего района'), input), said, h('button', { class: 'btn primary wide', type: 'button', onclick: enter }, 'Войти')],
+  });
+  input.focus();
 }
 
 function wipe() {
