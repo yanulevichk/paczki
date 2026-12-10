@@ -970,3 +970,17 @@ test('Claude: what an answer cost is counted from the tokens it took', async () 
   // a model the list does not know is priced as the one that was asked
   near(costOf({ model: 'claude-next-9', asked: 'claude-sonnet-5-5', input: 1e6, output: 0 }), 2);
 });
+
+test('the second search: only houses in Poland come back, in the registry\'s shape', async () => {
+  const { photonRows } = await import('../js/services.js');
+  const f = (props, at = [21.04, 52.2]) => ({ properties: props, geometry: { coordinates: at } });
+  const rows = photonRows({ features: [
+    f({ street: 'Sielecka', housenumber: '10', postcode: '00-738', city: 'Warszawa', countrycode: 'PL' }, [21.03988, 52.20424]),
+    f({ street: 'Jurija Gagarina', postcode: '00-748', city: 'Warszawa', countrycode: 'PL' }), // a street, not a house
+    f({ street: 'Sielecka', housenumber: '10', city: 'Praha', countrycode: 'CZ' }),
+    { properties: { housenumber: '1' } },
+  ] });
+  assert.deepEqual(rows, [{ street: 'Sielecka', number: '10', code: '00-738', city: 'Warszawa', lat: 52.20424, lon: 21.03988 }]);
+  assert.deepEqual(photonRows(null), []);
+  assert.deepEqual(ownRows(rows, { street: 'Sielecka', num: '10', city: 'Warszawa', home }).length, 1);
+});

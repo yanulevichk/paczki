@@ -2,6 +2,7 @@
 //   registryFind - the Polish state address registry (GUGiK) locates a building the district base does not have
 //   osmFind - OpenStreetMap's search (Nominatim) locates a building of another district that the registry does not find
 //   osmAbout - the same search tells where about such an address is when the building is not found
+//   photonFind - a second, more forgiving search over OpenStreetMap (Photon) for a building the two above miss
 //   roadMatrix / roadLegs - a public routing server (OSRM) measures real driving between stops
 // Only a town, a street with or without a house number, a postcode, or bare coordinates are sent: never names or flat numbers.
 
@@ -105,6 +106,36 @@ export async function osmAbout({ street = '', city = '', postcode = '' }, timeou
   if (!city) return [];
   const rows = await osmAsk({ city }, timeout);
   return rows.filter((x) => TOWN_KINDS.has(x.addresstype) || TOWN_KINDS.has(x.type)).map(osmRow);
+}
+
+const PHOTON = 'https://photon.komoot.io/api/';
+
+/** The houses of Photon's answer in the registry's shape. */
+export function photonRows(json) {
+  const list = json && Array.isArray(json.features) ? json.features : [];
+  return list
+    .filter((f) => f && f.properties && f.geometry && Array.isArray(f.geometry.coordinates))
+    .filter((f) => f.properties.housenumber && String(f.properties.countrycode || '').toUpperCase() === 'PL')
+    .map((f) => ({
+      street: String(f.properties.street || f.properties.name || ''),
+      number: String(f.properties.housenumber),
+      code: String(f.properties.postcode || ''),
+      city: String(f.properties.city || f.properties.town || f.properties.village || ''),
+      lat: Number(f.geometry.coordinates[1]),
+      lon: Number(f.geometry.coordinates[0]),
+    }))
+    .filter((r) => r.street && Number.isFinite(r.lat) && Number.isFinite(r.lon));
+}
+
+/**
+ * A second search over OpenStreetMap (Photon, run by Komoot). It matches a whole line the way a person types
+ * it and forgives what the other two do not: a street without its first name, a letter off, no Polish letters.
+ * It is asked last, when the registry and Nominatim have not found the house. Rows come in the registry's shape.
+ */
+export async function photonFind(city, street, num, timeout = 7000) {
+  if (!city) return [];
+  const json = await getJson(PHOTON + '?' + new URLSearchParams({ q: `${street} ${num}, ${city}`, layer: 'house', limit: '10' }), timeout);
+  return photonRows(json);
 }
 
 const ROUTER = 'https://router.project-osrm.org';

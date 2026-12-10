@@ -9,7 +9,7 @@ import { dist, bounds } from './geo.js';
 import { store } from './store.js';
 import { aiRead, checkModel, warmLocalOcr, costOf, MODELS } from './ocr.js';
 import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
-import { registryFind, osmFind, osmAbout, roadMatrix, roadLegs } from './services.js';
+import { registryFind, osmFind, osmAbout, photonFind, roadMatrix, roadLegs } from './services.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
 import { play, wakeSound, setSound } from './sound.js';
@@ -17,7 +17,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 7;
+const VERSION = 8;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -755,10 +755,10 @@ async function settle(job, res) {
   let registry = '';
   if (res.status === 'choose' && best.num && !best.pcBad && !res.options.some((o) => o.entry)) {
     job.title = place({ s: best.street.name, n: best.num });
-    job.note = 'Ищу дом в реестре';
+    job.note = 'Ищу дом в реестре и на других картах';
     renderFeed();
     const hit = await findInRegistry(best.street.name, best.num).catch(() => 'offline');
-    if (hit && hit !== 'offline') return accept(job, { s: best.street.name, n: best.num, apt: best.apt || '', lat: hit.lat, lon: hit.lon }, 'дом нашёл в реестре');
+    if (hit && hit !== 'offline') return accept(job, { s: best.street.name, n: best.num, apt: best.apt || '', lat: hit.lat, lon: hit.lon }, hit.src === 'registry' ? 'дом нашёл в реестре' : 'дом нашёл на другой карте');
     registry = hit === 'offline' ? 'offline' : 'miss';
   }
 
@@ -829,8 +829,10 @@ async function findAway({ street, houses, city = '', postcode = '', loose = fals
   const town = named && !db.isHomeCity(city) ? city.trim() : db.city;
   const byTown = [(num) => registryFind(town, street, num, 6000), (num) => osmFind(town, street, num, '', 6000)];
   const byCode = postcode ? [(num) => osmFind('', street, num, postcode, 6000)] : [];
+  // the last to be asked: a second search, which forgives a street written short or a letter off
+  const spare = [(num) => photonFind(town, street, num, 6000)];
   let asked = 0, silent = 0;
-  for (const find of named ? [...byTown, ...byCode] : [...byCode, ...byTown]) {
+  for (const find of [...(named ? [...byTown, ...byCode] : [...byCode, ...byTown]), ...spare]) {
     for (const house of houses.slice(0, 2)) {
       asked++;
       let rows;
@@ -1195,20 +1197,40 @@ function showVerdict(kind, big, small) {
   }, 2400);
 }
 
-/** A building of this street in the state registry, close enough to the district to be believable. */
+/**
+ * A building of this street that the district base does not have, close enough to the district to be
+ * believable. The state registry is asked first; when it does not know the house or does not answer, the two
+ * searches over OpenStreetMap are (`src`: registry | osm | photon). Throws when nobody could be asked.
+ */
 async function findInRegistry(streetName, num, { anywhere = false, city = '' } = {}) {
-  const rows = await registryFind(city || db.city, streetName, num);
+  const town = city || db.city;
   const want = norm(streetName).replace(STREET_PREFIX, '');
   const tail = want.split(' ').pop();
   const wantNum = fold(num).replace(/\s+/g, '');
-  for (const r of rows) {
-    const got = norm(r.street).replace(STREET_PREFIX, '');
-    if (got !== want && got.split(' ').pop() !== tail) continue;
-    if (fold(r.number).replace(/\s+/g, '') !== wantNum) continue;
-    // a street of the base runs through the districts the app knows: a house of it far from all of them is a namesake
-    if (!anywhere && !db.zoneAt(r.lat, r.lon) && db.distToZones(r.lat, r.lon) > NEAR) continue;
-    return { lat: r.lat, lon: r.lon, inside: db.isInside(r.lat, r.lon) };
+  const sources = [
+    ['registry', () => registryFind(town, streetName, num)],
+    ['osm', () => osmFind(town, streetName, num, '', 6000)],
+    ['photon', () => photonFind(town, streetName, num, 6000)],
+  ];
+  let silent = 0;
+  for (const [src, ask] of sources) {
+    let rows;
+    try {
+      rows = await ask();
+    } catch {
+      silent++;
+      continue;
+    }
+    for (const r of rows) {
+      const got = norm(r.street).replace(STREET_PREFIX, '');
+      if (got !== want && got.split(' ').pop() !== tail) continue;
+      if (fold(r.number).replace(/\s+/g, '') !== wantNum) continue;
+      // a street of the base runs through the districts the app knows: a house of it far from all of them is a namesake
+      if (!anywhere && !db.zoneAt(r.lat, r.lon) && db.distToZones(r.lat, r.lon) > NEAR) continue;
+      return { lat: r.lat, lon: r.lon, inside: db.isInside(r.lat, r.lon), src };
+    }
   }
+  if (silent === sources.length) throw new Error('offline');
   return null;
 }
 
@@ -1344,7 +1366,7 @@ function openFix(job) {
   const why = !job ? '' : {
     number: `Улицу вижу: ${job.title}. Номер дома не разобрал, допиши его.`,
     postcode: `Прочитал «${job.guess}», но индекс на этикетке не из этого района. Проверь, сюда ли пачка.`,
-    unknown: `Прочитал «${job.guess}». Такого дома нет ни в базе района, ни в реестре. Проверь номер по фото.`,
+    unknown: `Прочитал «${job.guess}». Такого дома нет ни в базе района, ни в реестре, ни на других картах. Проверь номер по фото.`,
     unchecked: `Прочитал «${job.guess}». В базе района такого дома нет, а реестр без связи не ответил. Проверь номер по фото.`,
     sender: `«${job.guess}» стоит на этикетке в блоке отправителя, а адрес получателя я не разобрал. Проверь, куда пачка.`,
     rival: 'На этикетке несколько похожих адресов. Выбери адрес получателя.',
@@ -2576,7 +2598,7 @@ function openSettings() {
     block(
       '',
       h('button', { class: 'btn danger wide', type: 'button', onclick: () => ask({ title: 'Стереть всё', text: `Сотрутся все пачки (${state.parcels.length}) и рейс. Ключ, настройки и заметки останутся.`, yes: 'Стереть пачки и рейс', danger: true, then: wipe }) }, 'Стереть все пачки и рейс'),
-      h('p', { class: 'hint' }, `В базе ${db.zones.length > 1 ? 'районы ' + db.zones.map((z) => z.id).join(' и ') : 'район ' + db.zones[0].id}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK. Пачки хранятся только в этом телефоне.`),
+      h('p', { class: 'hint' }, `В базе ${db.zones.length > 1 ? 'районы ' + db.zones.map((z) => z.id).join(' и ') : 'район ' + db.zones[0].id}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK и в двух поисках по OpenStreetMap (Nominatim, Photon). Пачки хранятся только в этом телефоне.`),
     ),
   );
   openSheet({ title: 'Настройки', body });
