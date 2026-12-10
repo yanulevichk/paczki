@@ -247,6 +247,9 @@ main { position: relative; min-height: 0; }
 .pin-done { background: var(--ok-fill); color: #ffffff; opacity: 0.92; }
 .pin-done::before, .pin-done::after { display: none; }
 .pin-approx { border-style: dashed; }
+/* the house was not found and the mark shows only about where it is: no tail to point at a door */
+.pin-rough::before, .pin-rough::after { display: none; }
+.pin-pool.pin-rough { background: var(--kraft); font-size: 17px; letter-spacing: -0.02em; }
 /* a parcel that is not of the district wears red wherever it is shown */
 .pin-stranger { box-shadow: 0 0 0 3px var(--bad-fill), 0 2px 6px rgba(16, 21, 29, 0.35); }
 .pin-stranger::after { margin-top: 2px; border-top-color: var(--bad-fill); }

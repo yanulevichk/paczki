@@ -2,17 +2,21 @@
 // and deliver them in a sensible order. Everything lives on the phone; see README for what goes online.
 import { AddressDb, fold, norm, parseHouse, STREET_PREFIX } from './addressdb.js';
 import { resolveFields } from './matcher.js';
-import { parseAnyAddress, houseReadings, ownRows, choosePlace, sameStreet, nearStreet, plainStreet, tidyNum, tidyPostcode } from './away.js';
+import { parseAnyAddress, houseReadings, ownRows, choosePlace, ownStreet, nextDoors, sameStreet, nearStreet, plainStreet, tidyNum, tidyPostcode } from './away.js';
 import { readOnPhone } from './reader.js';
 import { groupStops, stopKey, pickClusters, optimizeOrder, matrixOf, pathLength } from './planner.js';
 import { dist, distToPolygon, bounds } from './geo.js';
 import { store } from './store.js';
 import { aiRead, checkModel, warmLocalOcr, MODELS } from './ocr.js';
-import { registryFind, osmFind, roadMatrix, roadLegs } from './services.js';
+import { registryFind, osmFind, osmAbout, roadMatrix, roadLegs } from './services.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
 import { play, wakeSound, setSound } from './sound.js';
-import { h, fill, icon, openSheet, closeSheet, ask, toast, plural } from './ui.js';
+import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } from './ui.js';
+
+// The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
+// the site for version.json now and then and reloads itself when the site has a newer build.
+const VERSION = 4;
 
 const $ = (id) => document.getElementById(id);
 // a number never parts from its word at a line break: "550 м", "5 пачек"
@@ -114,6 +118,15 @@ const place = (x) => {
 const NEAR = 400;
 const isFar = (lat, lon) => !db.isInside(lat, lon) && distToPolygon([lat, lon], db.polygon) > NEAR;
 const NOT_OURS = 'не из твоего района';
+// A house that nobody found: the parcel stands about where it is (p.rough says by what), so that it is on the map at all.
+const ROUGH = {
+  near: 'метка примерная: у соседнего дома',
+  street: 'метка примерная: на этой улице, дом не нашёл',
+  pc: 'метка примерная: по индексу',
+  town: 'метка примерная: по городу',
+};
+/** Why the point of a parcel or of a stop is not its house; '' when it is. */
+const roughText = (x) => ROUGH[x.rough] || (x.approx ? 'точка поставлена руками' : '');
 const label = (p) => place(p) + (p.apt ? ', кв. ' + p.apt : '');
 const poolParcels = () => state.parcels.filter((p) => p.st === 'pool');
 const runParcels = () => state.parcels.filter((p) => p.st !== 'pool');
@@ -139,19 +152,85 @@ function runStops() {
 }
 
 /** c: the town, when it is not the district's own; far: the parcel is not of the district at all; pc: the postcode of such a house. */
-function addParcel({ s, n, apt = '', c = '', pc = '', lat, lon, approx = false, out = false, far = false, code = '' }) {
-  if (!state.parcels.length) state.seq = 0;
-  if (far && n) {
-    // the same house found once more (by another source, or put on the map by hand again) stays one stop
-    const same = state.parcels.filter((p) => p.far && p.s === s && p.n === n && (p.c || '') === c && dist([p.lat, p.lon], [lat, lon]) < 300);
-    const twin = same.find((p) => (p.pc || '') === pc) || same[0];
-    if (twin) [pc, lat, lon] = [twin.pc || '', twin.lat, twin.lon];
+const samePc = (a, b) => !a || !b || a === b;
+
+/**
+ * A house that is not of the district stays one stop however often it is found (by another source, by hand
+ * once more): the spot takes the place and the postcode of the parcel that is already there. And a house
+ * found exactly at last takes along the parcels that stood only about where it is.
+ * → the spot to use. `skip` is the parcel being moved, which is no twin of itself.
+ */
+function fitSpot(spot, skip = null) {
+  if (!spot.far || !spot.n) return spot;
+  const kin = state.parcels.filter((p) => p !== skip && p.far && p.n === spot.n && p.s === spot.s && (p.c || '') === (spot.c || ''));
+  if (spot.rough) {
+    const twin = kin.find((p) => !p.rough && !p.approx && samePc(p.pc, spot.pc)) || kin.find((p) => p.rough && samePc(p.pc, spot.pc));
+    return twin ? { ...spot, pc: twin.pc || '', lat: twin.lat, lon: twin.lon, approx: !!twin.approx, rough: twin.rough || '' } : spot;
   }
-  const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), no: ++state.seq, s, n, apt, c, pc, lat, lon, st: 'pool', approx, out, far, code, t: Date.now() };
+  const same = kin.filter((p) => !p.rough && dist([p.lat, p.lon], [spot.lat, spot.lon]) < 300);
+  const twin = same.find((p) => (p.pc || '') === (spot.pc || '')) || same[0];
+  if (twin) return { ...spot, pc: twin.pc || '', lat: twin.lat, lon: twin.lon };
+  if (spot.approx) return spot;
+  const about = kin.filter((p) => p.rough && samePc(p.pc, spot.pc));
+  if (!about.length) return spot;
+  // the stop keeps the postcode it is known by
+  const pc = (about.find((p) => p.pc) || spot).pc || '';
+  for (const p of about) {
+    const before = keyOf(p);
+    Object.assign(p, { pc: p.pc || pc, lat: spot.lat, lon: spot.lon, approx: false, rough: '' });
+    rekey(p, before);
+  }
+  return { ...spot, pc };
+}
+
+/** A parcel has changed its address or its spot: the run and the note of the house follow it to the new key. */
+function rekey(p, before) {
+  const after = keyOf(p);
+  if (after === before) return;
+  const left = state.parcels.some((x) => x !== p && keyOf(x) === before);
+  if (!left && state.notes[before] && !state.notes[after]) {
+    state.notes[after] = state.notes[before];
+    delete state.notes[before];
+  }
+  if (!state.run || p.st === 'pool') return;
+  const keys = state.run.keys;
+  const i = keys.indexOf(before);
+  const stays = state.parcels.some((x) => x !== p && x.st !== 'pool' && keyOf(x) === before);
+  if (keys.includes(after)) {
+    if (i !== -1 && !stays) keys.splice(i, 1);
+  } else if (i !== -1 && !stays) keys[i] = after;
+  else keys.splice(i === -1 ? keys.length : i + 1, 0, after);
+}
+
+/** c: the town, when it is not the district's own; far: the parcel is not of the district at all; pc: the postcode of such a house. */
+function addParcel(spot) {
+  if (!state.parcels.length) state.seq = 0;
+  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out = false, far = false, code = '' } = fitSpot({ c: '', pc: '', ...spot });
+  const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), no: ++state.seq, s, n, apt, c, pc, lat, lon, st: 'pool', approx, rough, out, far, code, t: Date.now() };
   // a parcel for an address that is already in the run goes with it
   if (state.run && state.run.keys.includes(keyOf(p))) p.st = 'run';
   state.parcels.push(p);
   return p;
+}
+
+/** The address of a parcel is set right: it keeps its number, and the run follows it to the new place. */
+function moveParcel(p, spot) {
+  const before = keyOf(p);
+  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out = false, far = false } = fitSpot({ c: '', pc: '', ...spot }, p);
+  Object.assign(p, { s, n, apt, c, pc, lat, lon, approx, rough, out, far });
+  rekey(p, before);
+  if (state.run && p.st === 'pool' && state.run.keys.includes(keyOf(p))) p.st = 'run';
+  return p;
+}
+
+/** The parcel a label has on the map already, when it is there to have its address set right. */
+const parcelOf = (job) => (job && job.state === 'ok' && job.parcelId ? state.parcels.find((p) => p.id === job.parcelId) || null : null);
+
+/** The parcel of a choice made in a sheet: a new one, or the one of this label when it is already on the map. */
+function put(job, spot) {
+  const old = parcelOf(job);
+  if (job) job.moved = !!old;
+  return old ? moveParcel(old, spot) : addParcel({ ...spot, code: job ? job.code : '' });
 }
 
 const fromCand = (c) => ({ s: c.street.name, n: c.num, apt: c.apt || '', lat: c.entry.lat, lon: c.entry.lon, out: !c.entry.inside });
@@ -171,7 +250,7 @@ function commit() {
   // labels that still wait for an answer survive a restart of the app (without their photos)
   state.todo = jobs
     .filter((j) => j.state === 'ask' || j.state === 'foreign' || j.state === 'dup')
-    .map(({ state: st, title, note, why, guess, options, read, code, spot, asks, places }) => ({ state: st, title, note, why, guess, options, read, code, spot, asks, places }));
+    .map(({ state: st, title, note, why, guess, options, read, code, spot, asks, places, tried }) => ({ state: st, title, note, why, guess, options, read, code, spot, asks, places, tried }));
   if (!store.save(state)) toast('Память телефона переполнена: изменения могут не сохраниться', 'bad');
   render();
 }
@@ -543,51 +622,183 @@ function spotOf(got) {
   return { s: own && sameStreet(own.street.name, r.street) ? own.street.name : plainStreet(r.street), n: tidyNum(r.number), apt: got.house.apt || '', c: db.isHomeCity(r.city) ? '' : r.city, pc: stranger ? tidyPostcode(r.code) : '', lat: r.lat, lon: r.lon, out: !db.isInside(r.lat, r.lon), far: stranger };
 }
 
+/**
+ * Where about a house is, when the house itself was not found: the house next door, or its street.
+ * → a row { rough, street, code, city, lat, lon } | null. Throws when nobody could be asked.
+ */
+async function findNearby({ street, houses, city = '', postcode = '', loose = false }) {
+  let asked = 0, silent = 0;
+  const tryTo = async (ask) => {
+    asked++;
+    try {
+      return await ask();
+    } catch {
+      silent++;
+      return null;
+    }
+  };
+  const town = city.trim() && !db.isHomeCity(city) ? city.trim() : db.city;
+  // "12A" is in no registry, "12" is; "300" is not there, "302" is: such houses stand side by side
+  for (const num of nextDoors(houses[0].num)) {
+    const rows = await tryTo(() => registryFind(town, street, num, 6000));
+    if (!rows) break; // the registry is silent: it will not answer about the next house either
+    const got = choosePlace(ownRows(rows, { street, num, city: town, postcode, loose, home: (t) => !!t && db.isHomeCity(t) }), postcode);
+    if (got && got.place) return { ...got.place, rough: 'near' };
+  }
+  // with no town on the label, a postcode says where the street is; with neither, the street is taken for one of our town
+  const inTown = city.trim() ? town : postcode ? '' : db.city;
+  for (const where of [...(postcode ? [{ postcode }] : []), ...(inTown ? [{ city: inTown }] : [])]) {
+    const rows = await tryTo(() => osmAbout({ street, ...where }, 6000));
+    const row = rows && ownStreet(rows, { street, city: inTown, postcode, loose, home: (t) => !!t && db.isHomeCity(t) });
+    if (row) return { ...row, rough: 'street' };
+  }
+  if (asked && silent === asked) throw new Error('offline');
+  return null;
+}
+
+/** The middle of the area a postcode serves, or of a town that is not ours: the least that can be said of where a parcel goes. */
+async function findArea({ city = '', postcode = '' }) {
+  let asked = 0, silent = 0;
+  const town = city.trim() && !db.isHomeCity(city) ? city.trim() : '';
+  for (const [rough, where] of [...(postcode ? [['pc', { postcode }]] : []), ...(town ? [['town', { city: town }]] : [])]) {
+    asked++;
+    try {
+      const rows = await osmAbout(where, 6000);
+      if (rows[0]) return { ...rows[0], rough };
+    } catch {
+      silent++;
+    }
+  }
+  if (asked && silent === asked) throw new Error('offline');
+  return null;
+}
+
+/** The spot of a parcel whose house was not found: `about` is where about it is, `a` is what the label says. */
+function roughSpot(a, about) {
+  const house = a.houses[0] || null;
+  const exact = about.rough === 'near' || about.rough === 'street'; // the street is spelled as the map has it
+  const town = about.city || a.city || '';
+  return {
+    s: a.street ? (exact ? plainStreet(about.street) : a.street) : `Индекс ${a.postcode}`,
+    n: house ? house.num : '',
+    apt: house ? house.apt || '' : '',
+    c: db.isHomeCity(town) ? '' : town,
+    pc: a.postcode || '', // the label's own: the postcode of the spot may be another's
+    lat: about.lat,
+    lon: about.lon,
+    approx: true,
+    rough: about.rough,
+    out: !db.isInside(about.lat, about.lon),
+    far: isFar(about.lat, about.lon),
+  };
+}
+
 /** A label of another district: find the house wherever it stands, put the parcel on the map and say it is not ours. */
-async function away(job, res) {
+function away(job, res) {
   job.read = res.read;
   job.asks = awayAsks(res);
   job.places = null;
   job.guess = job.asks.length ? askText(job.asks[0]) : '';
-  if (!job.asks.length) return foreign(job, 'blind');
+  return seek(job);
+}
+
+/**
+ * Put a stranger on the map: at its house, or, when nobody finds the house, about where it is (next door,
+ * on its street, in the area of its postcode, in its town). The parcel is asked about only when even that
+ * fails, when several places fit, or when the mark would land in the district itself.
+ * Run again for a label that waited for a connection.
+ */
+async function seek(job) {
+  if (job.seeking) return;
+  const pc = tidyPostcode(job.read && job.read.postcode);
+  const asks = job.asks || [];
+  if (!asks.length && !pc) return foreign(job, 'blind');
   if (navigator.onLine === false) return foreign(job, 'offline');
-  job.title = job.guess;
-  job.note = 'Не из твоего района. Ищу этот дом';
+  job.seeking = true;
+  job.title = job.guess || `Индекс ${pc}`;
+  job.note = 'Не из твоего района. Ищу, где это';
   renderFeed();
+  // the person may settle the label in a sheet, or throw it away, while the search is on
+  const mine = () => jobs.includes(job) && (job.state === 'reading' || job.state === 'foreign');
   let offline = false;
-  for (const a of job.asks) {
-    let got = null;
-    try {
-      got = await findAway(a);
-    } catch {
-      offline = true;
-      break;
+  try {
+    for (const a of asks) {
+      const got = await findAway(a);
+      if (!mine()) return;
+      if (!got) continue;
+      if (got.place) {
+        // a postcode of the district on a house far from it: the address may have been misread, so the parcel is flagged
+        job.check = isFar(got.place.lat, got.place.lon) && !got.place.pcOk && !!a.postcode && db.knowsPostcode(a.postcode);
+        return accept(job, spotOf(got), job.check ? 'индекс на этикетке твой: проверь адрес' : '');
+      }
+      job.asks = [a];
+      job.guess = askText(a);
+      job.places = got.places.map(({ street, number, code, city, lat, lon }) => ({ street, number, code, city, lat, lon, apt: got.house.apt || '' }));
+      job.tried = true;
+      return foreign(job, 'many');
     }
-    if (!got) continue;
-    // a postcode of the district on a house far from it: something was misread, and the person decides
-    const doubt = !!got.place && isFar(got.place.lat, got.place.lon) && !got.place.pcOk && !!a.postcode && db.knowsPostcode(a.postcode);
-    if (got.place && !doubt) return accept(job, spotOf(got));
-    job.asks = [a];
-    job.guess = askText(a);
-    job.places = (got.places || [got.place]).map(({ street, number, code, city, lat, lon }) => ({ street, number, code, city, lat, lon, apt: got.house.apt || '' }));
-    return foreign(job, doubt ? 'doubt' : 'many');
+    let about = null, said = asks[0] || { street: '', houses: [], city: '', postcode: pc };
+    for (const a of asks) {
+      about = await findNearby(a);
+      if (!mine()) return;
+      if (about) {
+        said = a;
+        break;
+      }
+    }
+    if (!about) about = await findArea({ city: said.city, postcode: said.postcode || pc });
+    if (!mine()) return;
+    if (about) {
+      const spot = roughSpot({ ...said, postcode: said.postcode || pc }, about);
+      if (spot.far) return accept(job, spot);
+      // about where the district is: the parcel may well be ours, and a rough mark would hide that
+      job.tried = true;
+      return foreign(job, 'home');
+    }
+  } catch {
+    offline = true;
+  } finally {
+    job.seeking = false;
   }
-  return foreign(job, offline ? 'offline' : 'miss');
+  if (!mine()) return;
+  job.tried = !offline;
+  return foreign(job, offline ? 'offline' : asks.length ? 'miss' : 'blind');
+}
+
+let retrying = false;
+
+/** Strangers that still wait for a mark, because there was no connection or an older build gave up on them: look again. */
+async function retryAway() {
+  if (retrying || !db || navigator.onLine === false) return;
+  retrying = true;
+  try {
+    for (const job of jobs.filter((j) => j.state === 'foreign' && !j.tried && j.why !== 'many')) {
+      if (!jobs.includes(job) || job.state !== 'foreign') continue;
+      await seek(job);
+      commit();
+      if (job.state === 'foreign' && job.why === 'offline') break; // still nobody answers
+    }
+  } finally {
+    retrying = false;
+  }
 }
 
 /** The parcel is a stranger and could not be put on the map without the person. */
 function foreign(job, why) {
+  // a label that goes on waiting for a connection says so once, not at every new try
+  const again = job.state === 'foreign' && job.why === why;
   job.state = 'foreign';
   job.why = why;
   job.title = job.guess || `Индекс ${(job.read && job.read.postcode) || 'не твой'}`;
   job.note = {
     blind: 'Не из твоего района. Адрес не разобрал',
-    offline: 'Не из твоего района. Нет связи, чтобы найти дом',
-    miss: 'Не из твоего района. Такого дома не нашёл',
+    offline: 'Не из твоего района. Метку поставлю, когда появится связь',
+    miss: 'Не из твоего района. Не нашёл, где это',
     many: 'Не из твоего района. Таких адресов несколько',
+    home: 'Индекс твой, а такого дома не нашёл. Проверь адрес',
     doubt: 'Индекс твой, а дом вне района. Проверь адрес',
   }[why];
-  signal('bad');
+  if (!again) signal('bad');
 }
 
 /** Is this stop the address that a label of another district names? */
@@ -611,16 +822,22 @@ function accept(job, spot, note = '') {
   }
   const p = addParcel({ ...spot, code: job.code });
   finish(job, p, note);
-  if (p.far) toast(`${label(p)}: ${NOT_OURS}. Метку на карту поставил.`);
+  if (p.far) toast(`${label(p)}: ${NOT_OURS}. ` + (p.rough ? 'Метку поставил примерно.' : 'Метку на карту поставил.'));
 }
 
 function finish(job, p, note = '') {
   job.state = 'ok';
+  job.why = '';
   job.far = !!p.far;
+  job.rough = p.rough || '';
+  job.check = !!job.check && !job.moved;
   job.parcelId = p.id;
   job.title = label(p);
-  job.note = [`пачка ${p.no}`, p.far ? NOT_OURS + (p.pc ? ', ' + pcText(p.pc) : '') : '', p.st === 'run' ? 'сразу в рейс' : '', note, p.approx ? 'точка поставлена руками' : p.out && !p.far ? 'у границы района' : '', noteOf(p) ? 'есть заметка' : ''].filter(Boolean).join(', ');
-  job.thumb = '';
+  // a parcel known by its postcode alone has it in the title already
+  const pc = p.pc && p.n ? ', ' + pcText(p.pc) : '';
+  job.note = [`пачка ${p.no}`, p.far ? NOT_OURS + pc : '', p.st === 'run' ? 'сразу в рейс' : '', note, roughText(p) || (p.out && !p.far ? 'у границы района' : ''), noteOf(p) ? 'есть заметка' : ''].filter(Boolean).join(', ');
+  // the photo stays while the address may still have to be set right by it
+  if (!job.rough && !job.check) job.thumb = '';
   // a stranger is worth a look at the screen even though it went onto the map by itself
   signal(p.far ? 'ask' : 'ok');
 }
@@ -647,7 +864,9 @@ function verdict(job, res) {
     // a stranger may have been taken into the run all the same: then its stop is known by street and house
     const asks = awayAsks(res);
     const fits = runStops().filter((s) => asks.some((a) => sameStop(s, a)));
-    const mine = fits.find((s) => s.pc && asks.some((a) => a.postcode === s.pc)) || fits[0];
+    // a label of which only the postcode was read stands in the run under that postcode
+    const blind = asks.length ? null : runStops().find((s) => !s.num && s.rough === 'pc' && s.pc === tidyPostcode(res.read.postcode));
+    const mine = fits.find((s) => s.pc && asks.some((a) => a.postcode === s.pc)) || fits[0] || blind;
     if (mine) return take(mine, place(mine));
     const where = (asks.length ? askText(asks[0]) : '') || `Индекс ${res.read.postcode}`;
     job.state = 'leave';
@@ -762,7 +981,8 @@ function jobRow(job) {
   const mark = job.state === 'ok' && job.far ? 'away' : { ok: 'check', take: 'check', ask: 'ask', dup: 'twice', fail: 'cross', foreign: 'away', leave: 'cross' }[job.state];
   const button = (text, fn, strong) => h('button', { class: 'job-act' + (strong ? ' strong' : ''), type: 'button', onclick: fn }, text);
   let act = null;
-  if (job.state === 'ok' && job.parcelId) act = button('Убрать', () => undo(job));
+  // a parcel that stands only about where its house is, or whose address is in doubt, can be set right
+  if (job.state === 'ok' && job.parcelId) act = job.rough || job.check ? button('Уточнить', () => openFix(job)) : button('Убрать', () => undo(job));
   else if (job.state === 'ask') act = button('Уточнить', () => openFix(job), true);
   else if (job.state === 'fail') act = button('Вписать', () => openFix(job), true);
   else if (job.state === 'foreign') act = button('Решить', () => openFix(job));
@@ -791,15 +1011,23 @@ function dropJob(job) {
 
 /** A parcel was added by hand or by a choice in a sheet: close the sheet and show the result in the feed. */
 function settled(job, p, note = '') {
-  if (!job) {
-    job = { id: ++jobSeq, state: 'ok', title: '', note: '', thumb: '', guess: '', options: [], code: '' };
+  if (!job) job = { id: ++jobSeq, state: 'ok', title: '', note: '', thumb: '', guess: '', options: [], code: '' };
+  if (!jobs.includes(job)) {
     jobs.unshift(job);
     trimJobs();
   }
+  const moved = !!job.moved && job.parcelId === p.id;
   finish(job, p, note);
   closeSheet();
   commit();
-  toast(`Добавил: ${label(p)}` + (p.far ? `. Пачка ${NOT_OURS}.` : ''), 'good');
+  toast((moved ? `Пачка ${p.no} теперь тут: ` : 'Добавил: ') + label(p) + (p.far ? `. Пачка ${NOT_OURS}.` : '') + (p.rough ? ' Метка примерная.' : ''), 'good');
+  // a stop of the run that has moved: the road is drawn anew, the order of the stops stays
+  if (moved && p.st === 'run') reroute({ keep: true });
+}
+
+/** The feed row of a parcel that is on the map, made anew when the feed has let go of it: the way to set its address right. */
+function jobOf(p) {
+  return jobs.find((j) => j.state === 'ok' && j.parcelId === p.id) || { id: ++jobSeq, state: 'ok', title: label(p), note: '', thumb: '', mode: 'add', guess: p.n ? place(p) : '', options: [], read: null, code: p.code || '', parcelId: p.id, far: !!p.far, rough: p.rough || '' };
 }
 
 // ---------- fixing an address / typing one ----------
@@ -839,16 +1067,29 @@ function openFix(job) {
     sender: `«${job.guess}» стоит на этикетке в блоке отправителя, а адрес получателя я не разобрал. Проверь, куда пачка.`,
     rival: 'На этикетке несколько похожих адресов. Выбери адрес получателя.',
     // a parcel of another district that did not get onto the map by itself
-    blind: `На этикетке индекс ${job.read ? job.read.postcode : ''}: это не твой район. Адрес я не разобрал. Впиши улицу и дом, и пачка встанет на карту с пометкой.`,
-    offline: `На этикетке «${job.guess}»: это не твой район. Без связи этот дом не найти. Нажми «Найти», когда связь появится, или поставь точку на карте сам.`,
-    miss: `На этикетке «${job.guess}»: это не твой район. Такого дома я не нашёл. Поправь адрес по фото или поставь точку на карте.`,
+    blind: `На этикетке индекс ${job.read ? job.read.postcode : ''}: это не твой район. Адрес я не разобрал, и где этот индекс, тоже не нашёл. Впиши улицу и дом, и пачка встанет на карту с пометкой.`,
+    offline: job.guess
+      ? `На этикетке «${job.guess}»: это не твой район. Без связи этот дом не найти: метку поставлю сам, как только связь появится. Ждать не обязательно: поставь точку на карте.`
+      : `На этикетке индекс ${job.read ? job.read.postcode : ''}: это не твой район, адрес я не разобрал. Примерную метку по индексу поставлю сам, как только появится связь.`,
+    miss: `На этикетке «${job.guess}»: это не твой район. Ни дома, ни улицы, ни индекса я не нашёл. Поправь адрес по фото или поставь точку на карте.`,
     many: `На этикетке «${job.guess}»: это не твой район, и таких адресов несколько. Выбери нужный.`,
+    home: `На этикетке «${job.guess}» и индекс твоего района, но такого дома я не нашёл. Скорее всего, адрес прочитан с ошибкой: поправь его по фото.`,
     doubt: `На этикетке «${job.guess}» и индекс твоего района, но этот дом стоит вне района. Проверь адрес по фото.`,
   }[job.why] || {
     fail: 'Адрес на фото не разобрал. Впиши улицу и дом.',
     foreign: job.guess ? `На этикетке «${job.guess}»: это не твой район. Нажми «Найти», и пачка встанет на карту с пометкой.` : 'Это не твой район. Впиши улицу и дом, и пачка встанет на карту с пометкой.',
     dup: `Пачка с таким номером уже снята: ${job.title}. Если это другая пачка на тот же адрес, добавь её.`,
+    // the parcel is on the map already, and its address is being set right
+    ok: job.check
+      ? `Пачка стоит на карте у дома «${job.title}». Он вне района, а индекс на этикетке твой: возможно, адрес прочитан с ошибкой. Если так, поправь его по фото, и метка переедет.`
+      : {
+          near: `Дома «${job.title}» нет в справочниках: метка стоит у соседнего дома. Если номер прочитан с ошибкой, поправь его, и метка встанет точно.`,
+          street: `Улицу нашёл, а дома «${job.title}» на ней нет: метка стоит на улице примерно. Поправь номер по фото, и метка встанет точно.`,
+          pc: job.guess ? `Адреса «${job.title}» нет в справочниках: метка стоит там, где этот индекс. Поправь адрес по фото, и метка встанет точно.` : 'Адрес на этикетке не разобрал: метка стоит там, где этот индекс. Впиши улицу и дом по фото, и метка встанет точно.',
+          town: `Адреса «${job.title}» нет в справочниках: метка стоит в центре города. Поправь адрес по фото, и метка встанет точно.`,
+        }[job.rough] || 'Впиши адрес, и метка этой пачки переедет на него.',
   }[job.state] || '';
+  const onMap = !!job && job.state === 'ok';
 
   const body = [];
   if (job && job.thumb) body.push(h('img', { class: 'shot', src: job.thumb, alt: 'Снятая этикетка' }));
@@ -860,7 +1101,8 @@ function openFix(job) {
     if (!job) body.push(h('p', { class: 'hint' }, 'Подойдёт и адрес не из твоего района: пачка встанет на карту с пометкой. Другой город допиши через запятую: «Puławska 5, Piaseczno».'));
     body.push(h('button', { class: 'btn wide', type: 'button', onclick: () => placeByHand(job, input.value) }, 'Поставить точку на карте'));
   }
-  if (job) body.push(h('button', { class: 'btn danger wide', type: 'button', onclick: () => { closeSheet(); dropJob(job); } }, 'Выбросить это фото'));
+  if (onMap) body.push(h('button', { class: 'btn danger wide', type: 'button', onclick: () => { closeSheet(); undo(job); } }, 'Убрать эту пачку'));
+  else if (job) body.push(h('button', { class: 'btn danger wide', type: 'button', onclick: () => { closeSheet(); dropJob(job); } }, 'Выбросить это фото'));
   refresh();
   openSheet({ title: job ? 'Уточнить адрес' : 'Вписать адрес', body });
   if (!job) input.focus();
@@ -875,7 +1117,7 @@ function fixOptions(job, input, refresh) {
     const k = c.street.name + '|' + c.num + '|' + (c.apt || '');
     if (seen.has(k)) return;
     seen.add(k);
-    add(label({ s: c.street.name, n: c.num, apt: c.apt }), small || (c.entry.inside ? '' : 'у границы района'), () => settled(job, addParcel({ ...fromCand(c), code: job ? job.code : '' })));
+    add(label({ s: c.street.name, n: c.num, apt: c.apt }), small || (c.entry.inside ? '' : 'у границы района'), () => settled(job, put(job, fromCand(c))));
   };
   const mine = !!job && q === job.guess; // the field still shows what the reader read
   const any = parseAnyAddress(q);
@@ -897,7 +1139,7 @@ function fixOptions(job, input, refresh) {
   for (const pl of [...(many || [])].sort((x, y) => off(x) - off(y))) {
     const spot = spotOf({ place: pl, house: { num: pl.number, apt: pl.apt || '' } });
     const where = off(pl) ? `${far(off(pl))} от района` : 'в твоём районе';
-    add(label(spot), [pl.code ? pcText(pl.code) : '', where].filter(Boolean).join(', '), () => settled(job, addParcel({ ...spot, code: job ? job.code : '' })));
+    add(label(spot), [pl.code ? pcText(pl.code) : '', where].filter(Boolean).join(', '), () => settled(job, put(job, spot)));
   }
 
   const parsed = elsewhere ? null : parseQuery(q);
@@ -908,7 +1150,10 @@ function fixOptions(job, input, refresh) {
   }
   // A street the district does not have: the parcel is a stranger, and it goes on the map all the same.
   // (Offered too when the typed name only resembles a street of the district: "Polna" is not "Dolna".)
-  const a = mine && job.asks && job.asks.length ? job.asks[0] : any ? { street: any.street, houses: any.houses, city: any.city, postcode: any.postcode, loose: false } : null;
+  // a parcel that stands on the map by its postcode alone: that postcode leads the search for the typed address
+  const old = parcelOf(job);
+  const pcKnown = old && old.rough && old.pc ? old.pc : '';
+  const a = mine && job.asks && job.asks.length ? job.asks[0] : any ? { street: any.street, houses: any.houses, city: any.city, postcode: any.postcode || pcKnown, loose: false } : null;
   const known = a && !elsewhere ? db.findStreet(a.street) : null;
   // a street of ours under a postcode from elsewhere is a namesake in another part of the town
   const namesake = !!a && !!a.postcode && !db.knowsPostcode(a.postcode);
@@ -929,10 +1174,12 @@ async function lookAway(job, a, q, refresh) {
     return;
   }
   toast('Ищу этот дом');
-  let got;
+  let got, about = null;
   looking = true;
   try {
     got = await findAway(a);
+    // nobody has the house: then at least where about it is
+    if (!got) about = (await findNearby(a)) || (await findArea(a));
   } catch {
     toast('Справочники адресов не отвечают: похоже, нет связи. Поставь точку на карте.', 'bad');
     return;
@@ -940,7 +1187,15 @@ async function lookAway(job, a, q, refresh) {
     looking = false;
   }
   if (!got) {
-    toast('Такого дома не нашёл. Проверь улицу и номер или поставь точку на карте.', 'bad');
+    const spot = about ? roughSpot(a, about) : null;
+    const old = parcelOf(job);
+    // a rough mark is put only outside the district, and only when it says more than the mark the parcel has
+    const sure = (rough) => ({ pc: 1, town: 1, street: 2, near: 3 })[rough] || 4;
+    if (spot && spot.far && !(old && sure(old.rough) >= sure(spot.rough))) {
+      settled(job, put(job, spot));
+      return;
+    }
+    toast(old && old.rough ? 'Такого дома не нашёл: метка остаётся примерной. Проверь улицу и номер или поставь точку на карте.' : 'Такого дома не нашёл. Проверь улицу и номер или поставь точку на карте.', 'bad');
     return;
   }
   if (got.places) {
@@ -950,7 +1205,7 @@ async function lookAway(job, a, q, refresh) {
     return;
   }
   const spot = spotOf(got);
-  settled(job, addParcel({ ...spot, code: job ? job.code : '' }), spot.far ? '' : 'дом нашёл в реестре');
+  settled(job, put(job, spot), spot.far ? '' : 'дом нашёл в реестре');
 }
 
 function placeByHand(job, text) {
@@ -965,7 +1220,11 @@ function placeByHand(job, text) {
   const street = !parsed && !any && t ? db.findStreet(t) : null;
   if (parsed) placing = { s: parsed.street.name, n: parsed.house.num, apt: parsed.house.apt, c: '', job };
   else if (any) placing = { s: any.street, n: any.houses[0].num, apt: any.houses[0].apt, c: elsewhere ? any.city : '', job };
-  else placing = { s: street ? street.street.name : t || 'Без адреса', n: '', apt: '', c: '', job };
+  else {
+    // a parcel that is on the map under its postcode alone keeps that name when its point is put by hand
+    const old = parcelOf(job);
+    placing = { s: street ? street.street.name : t || (old ? old.s : 'Без адреса'), n: '', apt: '', c: !street && !t && old ? old.c || '' : '', job };
+  }
   closeSheet();
   setTab('map');
   renderMap();
@@ -1245,7 +1504,7 @@ function drawPins() {
   // A pin stands on its tail a little above the house: the number of the house stays readable under it.
   const TAIL = 7, LIFT = 5;
   const pin = (stop, kinds, text, size, z) => {
-    const el = h('div', { class: 'pin ' + kinds.map((k) => 'pin-' + k).join(' ') + (stop.approx ? ' pin-approx' : '') + (stop.far ? ' pin-stranger' : '') }, text);
+    const el = h('div', { class: 'pin ' + kinds.map((k) => 'pin-' + k).join(' ') + (stop.approx ? ' pin-approx' : '') + (stop.rough ? ' pin-rough' : '') + (stop.far ? ' pin-stranger' : '') }, text);
     const m = L.marker([stop.lat, stop.lon], { icon: L.divIcon({ className: 'pin-box', html: el, iconSize: [size, size + TAIL], iconAnchor: [size / 2, size + TAIL + LIFT] }), zIndexOffset: z, keyboard: false });
     m.on('click', () => openStop(stop.key));
     m.addTo(pinLayer);
@@ -1265,7 +1524,8 @@ function drawPins() {
   for (const s of groupStops(poolParcels())) {
     const n = order.get(s.key);
     if (n) pin(s, ['pick'], String(n), 32, 600 + n);
-    else pin(s, shown ? ['pool', 'faded'] : ['pool'], s.count > 1 ? String(s.count) : '', 28, 0);
+    // "≈": the parcel stands only about where its house is
+    else pin(s, shown ? ['pool', 'faded'] : ['pool'], (s.rough ? '≈' : '') + (s.count > 1 ? String(s.count) : ''), 28, 0);
   }
   const stops = runStops();
   const next = stops.find((s) => !s.done);
@@ -1437,8 +1697,9 @@ function placeHere() {
   const c = map.getCenter();
   const { s, n, apt, c: town, job } = placing;
   placing = null;
-  const p = addParcel({ s, n, apt, c: town || '', lat: c.lat, lon: c.lng, approx: true, out: !db.isInside(c.lat, c.lng), far: isFar(c.lat, c.lng), code: job ? job.code : '' });
-  settled(job && jobs.includes(job) ? job : null, p);
+  const p = put(job, { s, n, apt, c: town || '', lat: c.lat, lon: c.lng, approx: true, out: !db.isInside(c.lat, c.lng), far: isFar(c.lat, c.lng) });
+  // the label may have been thrown away while the point was being put: then the parcel gets a row of its own
+  settled(job && (jobs.includes(job) || job.parcelId === p.id) ? job : null, p);
 }
 
 /** ", подъезд 2" for a parcel whose flat the map can place behind an entrance; '' otherwise. */
@@ -1463,7 +1724,10 @@ function target(stop) {
 
 function navLink(stop, text = 'Вести') {
   const to = target(stop);
-  return h('a', { class: 'btn go', href: `https://www.google.com/maps/dir/?api=1&destination=${to.lat.toFixed(6)},${to.lon.toFixed(6)}&travelmode=driving`, target: '_blank', rel: 'noopener' }, icon('nav', 20), text);
+  // a rough mark is not where the house is: the navigator is given the address itself and finds the house
+  const byName = stop.rough && stop.num ? `${stop.street} ${stop.num}, ${[stop.pc, stop.city || db.city].filter(Boolean).join(' ')}` : '';
+  const where = byName ? encodeURIComponent(byName) : `${to.lat.toFixed(6)},${to.lon.toFixed(6)}`;
+  return h('a', { class: 'btn go', href: `https://www.google.com/maps/dir/?api=1&destination=${where}&travelmode=driving`, target: '_blank', rel: 'noopener' }, icon('nav', 20), text);
 }
 
 /** The sheet of one point on the map: what lies there and what can be done with it. */
@@ -1474,9 +1738,10 @@ function openStop(key) {
   const stop = inRun || groupStops(poolParcels()).find((s) => s.key === key);
   if (!stop) return;
   const body = [];
-  if (stop.far) body.push(h('p', { class: 'state bad' }, `Не из твоего района: ${far(distToPolygon([stop.lat, stop.lon], db.polygon))} от его границы` + (stop.pc ? `, ${pcText(stop.pc)}.` : '.')));
-  const notes = [inRun ? `Остановка ${inRun.no} в рейсе` : '', stop.approx ? 'точка поставлена руками' : '', stop.out && !stop.far ? 'дом у границы района' : ''].filter(Boolean);
-  if (notes.length) body.push(h('p', { class: 'hint' }, notes.join(', ')));
+  if (stop.far) body.push(h('p', { class: 'state bad' }, `Не из твоего района: ${stop.rough ? 'примерно ' : ''}${far(distToPolygon([stop.lat, stop.lon], db.polygon))} от его границы` + (stop.pc && stop.num ? `, ${pcText(stop.pc)}.` : '.')));
+  const notes = [inRun ? `Остановка ${inRun.no} в рейсе` : '', roughText(stop), stop.out && !stop.far ? 'дом у границы района' : ''].filter(Boolean);
+  if (notes.length) body.push(h('p', { class: 'hint' }, notes.join(', ').replace(/^./, (c) => c.toUpperCase())));
+  const fix = (p) => h('button', { class: 'job-act', type: 'button', onclick: () => { closeSheet(); openFix(jobOf(p)); } }, 'Уточнить');
   body.push(
     h(
       'div',
@@ -1486,6 +1751,8 @@ function openStop(key) {
           'div',
           { class: 'parcel' },
           h('span', null, `Пачка ${p.no}` + (p.apt ? `, кв. ${p.apt}` : '') + doorText(p) + (p.st === 'done' ? ', отдана' : '')),
+          // the address of a parcel that stands only about where its house is can be set right here as well
+          p.rough && p.st !== 'done' ? fix(p) : null,
           h('button', { class: 'job-act', type: 'button', onclick: () => { removeParcel(p.id); closeSheet(); commit(); toast(`Убрал: ${label(p)}`); } }, 'Убрать'),
         ),
       ),
@@ -1659,11 +1926,16 @@ function renderRun() {
   const left = todo.reduce((n, s) => n + s.parcels.filter((p) => p.st !== 'done').length, 0);
   const way = state.run.meters ? ` Путь ${far(state.run.meters)}${state.run.road ? ' с учётом дорог' : ' по прямой'}.` : '';
   const again = () => renderRun();
-  const meta = (s) => packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (s.approx ? '. Точка поставлена руками' : '');
+  const meta = (s) => packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (roughText(s) ? '. ' + roughText(s).replace(/^./, (c) => c.toUpperCase()) : '');
   // a stop that is not of the district says so in the same red as on the map
-  const alien = (s) => (s.far ? h('span', { class: 'stop-far' }, icon('away', 16), 'Не из твоего района' + (s.pc ? ', ' + pcText(s.pc) : '')) : null);
+  const alien = (s) => (s.far ? h('span', { class: 'stop-far' }, icon('away', 16), 'Не из твоего района' + (s.pc && s.num ? ', ' + pcText(s.pc) : '')) : null);
   const flats = (s) => s.parcels.map((p) => p.apt);
   const addNote = (s) => h('button', { class: 'link', type: 'button', onclick: () => openNote(s, again) }, 'Добавить заметку: код, подъезд, этаж');
+  // a stop that stands only about where its house is: the address can be set right from here
+  const setRight = (s) => {
+    const p = s.done ? null : s.parcels.find((x) => x.rough && x.st !== 'done');
+    return p ? h('button', { class: 'link', type: 'button', onclick: () => openFix(jobOf(p)) }, 'Уточнить адрес') : null;
+  };
 
   // the stop to go to now: one large card with everything needed at the door
   const hero = (s) =>
@@ -1674,6 +1946,7 @@ function renderRun() {
       doorTags(s, flats(s)),
       s.num ? noteChip(s, again) : null,
       h('div', { class: 'row' }, navLink(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
+      setRight(s),
       s.num && !noteOf(s) ? addNote(s) : null,
     );
 
@@ -1692,6 +1965,7 @@ function renderRun() {
     ];
     if (open) {
       main.push(doorTags(s, flats(s)));
+      main.push(setRight(s));
       if (s.num) main.push(noteChip(s, again) || addNote(s));
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
       else {
@@ -1928,6 +2202,29 @@ function openSettings() {
   if (installEvent) {
     body.push(block('', h('button', { class: 'btn primary wide', type: 'button', onclick: async () => { const ev = installEvent; installEvent = null; closeSheet(); ev.prompt(); } }, 'Поставить на главный экран')));
   }
+  const build = h('p', { class: 'hint', role: 'status' }, `Версия ${VERSION}. Новая версия ставится сама, когда сворачиваешь приложение или возвращаешься в него.`);
+  body.push(
+    block(
+      'Приложение',
+      h('button', { class: 'btn', type: 'button', onclick: async (e) => {
+        e.target.disabled = true;
+        build.textContent = 'Спрашиваю сайт';
+        try {
+          const v = await siteVersion();
+          if (v > VERSION) {
+            build.textContent = `Есть версия ${v}: обновляю.`;
+            location.reload();
+            return;
+          }
+          build.textContent = `У тебя последняя версия: ${VERSION}.`;
+        } catch {
+          build.textContent = 'Сайт не ответил: похоже, нет связи. Попробуй позже.';
+        }
+        e.target.disabled = false;
+      } }, 'Проверить обновление'),
+      build,
+    ),
+  );
   body.push(
     block(
       '',
@@ -1950,6 +2247,46 @@ function wipe() {
   routeToken++;
   commit();
   toast('Всё стёрто');
+}
+
+// ---------- a newer build ----------
+
+// The files of the app come fresh from the site at every start, but a phone keeps the app open for days.
+// So the site is asked for its build number now and then, and when it has a newer one the page reloads
+// itself at a moment when nothing is in hand: parcels, run and waiting labels all live in the phone's store.
+let newer = 0; // the build number the site has, when it is above this one
+let versionAsked = 0;
+
+async function siteVersion() {
+  const res = await fetch('./version.json', { cache: 'no-store' });
+  const v = res.ok ? Number((await res.json()).v) : 0;
+  return Number.isFinite(v) ? v : 0;
+}
+
+async function askVersion() {
+  if (Date.now() - versionAsked < 10 * 60000 || navigator.onLine === false) return;
+  versionAsked = Date.now();
+  try {
+    const v = await siteVersion();
+    if (v > VERSION) newer = v;
+  } catch {}
+  freshen();
+}
+
+const idle = () => !sheetOpen() && !placing && !pick && !busy && !queue.length && !looking && !retrying;
+
+/** Reload into the newer build when that disturbs nothing: the app has just been left or come back to. */
+function freshen() {
+  if (!newer || !idle()) return;
+  // the site may go on serving the old files for some minutes after a release: no second try before they are gone
+  try {
+    const [v, at] = (sessionStorage.getItem('paczki.fresh') || '').split(':').map(Number);
+    if (v >= newer && Date.now() - at < 15 * 60000) return;
+    sessionStorage.setItem('paczki.fresh', newer + ':' + Date.now());
+  } catch {
+    return;
+  }
+  location.reload();
 }
 
 // ---------- start ----------
@@ -2005,7 +2342,15 @@ function bind() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopCamera();
     else if (tab === 'scan') startCamera();
+    if (!document.hidden) {
+      retryAway();
+      askVersion();
+    }
+    freshen();
   });
+  // strangers that wait for a connection get their marks as soon as there is one
+  window.addEventListener('online', retryAway);
+  setInterval(() => !document.hidden && retryAway(), 60000);
   if (darkQuery) {
     if (darkQuery.addEventListener) darkQuery.addEventListener('change', applyTheme);
     else if (darkQuery.addListener) darkQuery.addListener(applyTheme);
@@ -2034,6 +2379,7 @@ async function boot() {
   bind();
   setTab(state.run ? 'run' : 'scan');
   loadPlan();
+  setTimeout(retryAway, 1500);
 
   // for testing from the console: feed a photo (Blob or File) as if it had been shot, look at what the app holds
   window.paczki = { addPhoto: async (blob) => enqueue(await fileToCanvas(blob)), peek: () => ({ map, plan, planTiles, state }) };

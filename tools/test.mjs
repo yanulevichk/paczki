@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { AddressDb, parseHouse, editDistance } from '../js/addressdb.js';
 import { readLabelText, decide, resolveFields, findParcelCode } from '../js/matcher.js';
-import { parseAnyAddress, houseReadings, awayGuesses, ownRows, choosePlace, sameStreet, nearStreet, plainStreet, tidyPostcode } from '../js/away.js';
+import { parseAnyAddress, houseReadings, awayGuesses, ownRows, choosePlace, ownStreet, nextDoors, sameStreet, nearStreet, plainStreet, tidyPostcode } from '../js/away.js';
 import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLength } from '../js/planner.js';
 import { dist } from '../js/geo.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
@@ -472,6 +472,63 @@ test('a parcel for another town is a stop of its own, and a stranger stays marke
   assert.equal(stopKey(twin), 'Dolna|5|05-075');
   assert.equal(stopKey(twinByHand), 'Dolna|5|52.25000,21.22000', 'no postcode: the spot itself');
   assert.equal(groupStops([ours, twin, twinByHand]).length, 3);
+});
+
+test('a house nobody finds: the houses next door, and the street itself', () => {
+  assert.deepEqual(nextDoors('300'), ['298', '302', '299', '301']);
+  assert.deepEqual(nextDoors('12A'), ['12', '10', '14', '11']);
+  assert.deepEqual(nextDoors('12/14'), ['12', '10', '14', '11']);
+  assert.deepEqual(nextDoors('1'), ['3', '2'], 'there is no house 0 or -1');
+  assert.deepEqual(nextDoors(''), []);
+
+  // rows of a street without a house number, as OpenStreetMap's search gives them
+  const road = (street, code, lat, lon) => ({ street, number: '', code, city: 'Warszawa', lat, lon });
+  const rows = [road('Fajansowa', '02-217', 52.1952, 20.953), road('Grochowska', '04-185', 52.2404, 21.1113), road('Grochowska', '03-840', 52.2464, 21.064)];
+  assert.equal(ownStreet(rows, { street: 'Grochowska', postcode: '03-840' }).code, '03-840', 'the stretch under the postcode of the label');
+  assert.equal(ownStreet(rows, { street: 'Grochowska', city: 'Warszawa' }).code, '04-185', 'no postcode: the first stretch in the town');
+  assert.equal(ownStreet(rows, { street: 'Grochowska', city: 'Warszawa', postcode: '03-999' }).code, '03-840', 'the town and the postal region of the label');
+  assert.equal(ownStreet(rows, { street: 'Grochowska', city: 'Warszawa', postcode: '51-200' }), null, 'another postal region is another street of that name');
+  assert.equal(ownStreet(rows, { street: 'Grochowska' }), null, 'neither a town nor a postcode: nothing tells the namesakes apart');
+  assert.equal(ownStreet(rows, { street: 'Marszałkowska', postcode: '03-840' }), null);
+  // a village and the town next to it both have a "Polanki": the label's own place decides
+  const two = [{ street: 'Polanki', number: '', code: '05-075', city: 'Warszawa', lat: 52.2295, lon: 21.2462 }, { street: 'Polanki', number: '', code: '05-462', city: 'Duchnów', lat: 52.1945, lon: 21.3467 }];
+  assert.equal(ownStreet(two, { street: 'Polanki', city: 'Duchnów', postcode: '05-462' }).city, 'Duchnów');
+  assert.equal(ownStreet(two.slice(0, 1), { street: 'Polanki', city: 'Duchnów', postcode: '05-462' }), null);
+  assert.equal(ownStreet(two.slice(0, 1), { street: 'Polanki', city: 'WARSZAWA', home: (t) => /^warszawa$/i.test(t) }).city, 'Warszawa');
+  // a letter off, as the phone reads: only under the very postcode of the label
+  assert.equal(ownStreet(rows, { street: 'Grochowsha', postcode: '03-840', loose: true }).code, '03-840');
+  assert.equal(ownStreet(rows, { street: 'Grochowsha', postcode: '03-841', loose: true }), null);
+  assert.equal(ownStreet(rows, { street: 'Grochowsha', postcode: '03-840' }), null, 'what Claude read is not bent to fit');
+});
+
+test('"ul." glued to the street by the reader comes off, a street that begins with it stays whole', () => {
+  assert.equal(plainStreet('ULfajansowa'), 'fajansowa');
+  assert.equal(plainStreet('ul.Fajansowa'), 'Fajansowa');
+  assert.equal(plainStreet('ulica Fajansowa'), 'Fajansowa');
+  assert.equal(plainStreet('Ulrychowska'), 'Ulrychowska');
+  assert.equal(plainStreet('ULRYCHOWSKA'), 'ULRYCHOWSKA');
+  assert.equal(parseAnyAddress('ULfajansowa 1').street, 'fajansowa');
+  assert.equal(parseAnyAddress('ul.Fajansowa 1, 02-217').street, 'Fajansowa');
+  assert.equal(parseAnyAddress('Ulrychowska 12').street, 'Ulrychowska');
+});
+
+test('a parcel that stands only about where its house is: one stop per address, marked as rough', () => {
+  const byCode = { s: 'Индекс 03-821', n: '', pc: '03-821', lat: 52.2522, lon: 21.0659, far: true, approx: true, rough: 'pc' };
+  const onStreet = { s: 'Grochowska', n: '300', pc: '03-821', lat: 52.2467, lon: 21.0641, far: true, approx: true, rough: 'near' };
+  const exact = { s: 'Grochowska', n: '302', pc: '03-840', lat: 52.2467, lon: 21.0641, far: true };
+  const stops = groupStops([byCode, { ...byCode }, onStreet, exact]);
+  assert.deepEqual(stops.map((s) => [s.street, s.num, s.count, s.rough]), [['Индекс 03-821', '', 2, 'pc'], ['Grochowska', '300', 1, 'near'], ['Grochowska', '302', 1, '']]);
+  assert.equal(stopKey(byCode), 'Индекс 03-821|@52.25220,21.06590');
+});
+
+test('the build number is the same wherever it is written', async () => {
+  const read = (name) => readFile(new URL('../' + name, import.meta.url), 'utf8');
+  const app = Number((await read('js/app.js')).match(/^const VERSION = (\d+);$/m)[1]);
+  const worker = Number((await read('sw.js')).match(/^const APP = 'paczki-app-v(\d+)';$/m)[1]);
+  const site = JSON.parse(await read('version.json')).v;
+  assert.ok(app > 0);
+  assert.equal(worker, app, 'sw.js');
+  assert.equal(site, app, 'version.json');
 });
 
 test('which entrance leads to a flat', () => {

@@ -22,12 +22,13 @@ export function groupStops(parcels) {
     const key = stopKey(p);
     let st = map.get(key);
     if (!st) {
-      st = { key, street: p.s, num: p.n, city: p.c || '', pc: p.pc || '', lat: p.lat, lon: p.lon, count: 0, parcels: [], approx: false, out: false, far: false };
+      st = { key, street: p.s, num: p.n, city: p.c || '', pc: p.pc || '', lat: p.lat, lon: p.lon, count: 0, parcels: [], approx: false, rough: '', out: false, far: false };
       map.set(key, st);
     }
     st.parcels.push(p);
     st.count++;
     st.approx = st.approx || !!p.approx;
+    st.rough = st.rough || p.rough || ''; // the house was not found: the point shows only about where it is
     st.out = st.out || !!p.out;
     st.far = st.far || !!p.far; // not of the district at all
   }

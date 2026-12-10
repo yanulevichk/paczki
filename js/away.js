@@ -17,8 +17,11 @@ export const tidyPostcode = (text) => {
   return m ? m[1] + '-' + m[2] : '';
 };
 
+// "ul. Puławska", "ulica Puławska", and as a reader glues it: "ul.Puławska", "ULpuławska" (but never "Ulrychowska")
+const noUl = (s) => s.replace(/^(?:ul(?:ica)?\.?\s+|ul\.(?=\p{L}))/iu, '').replace(/^UL(?=\p{Ll})/u, '');
+
 /** The registry's "ulica Puławska" is "Puławska" on a label; "Aleja" and "Plac" belong to the name. */
-export const plainStreet = (s) => String(s).trim().replace(/^ul(?:ica|\.)?\s+/i, '');
+export const plainStreet = (s) => noUl(String(s).trim());
 
 /**
  * Are two spellings one street? 2: the same name. 1: the same last word, as when a label prints the surname
@@ -86,7 +89,7 @@ export function parseAnyAddress(text) {
     city = tidyTown(t.slice(cut + 1));
     t = t.slice(0, cut).trim();
   }
-  const tokens = t.replace(/^ul(?:ica|\.)?\s+/i, '').split(' ').filter(Boolean);
+  const tokens = noUl(t).split(' ').filter(Boolean);
   // The house number is the first token that opens with a digit and has a word before it. A number with a
   // word after it and another number further on belongs to the name: "3 Maja 12", "Aleja 3 Maja 12".
   const numberAt = (k) => /^\d/.test(tokens[k]) && tokens.slice(0, k).some((w) => HAS_WORD.test(w));
@@ -174,6 +177,43 @@ export function ownRows(rows, { street, num, city = '', postcode = '', loose = f
     best = Math.max(best, rank);
   }
   return hits.filter((h) => h.rank === best);
+}
+
+/**
+ * The street itself out of a geocoder's rows, for a house that was not found on it: the rows carry no house
+ * number. Towns around have streets of the same name, so a row passes under the label's own postcode, or in
+ * the label's town (`city`, '' when none is known) and not in another postal region. A name that is a letter
+ * or two off (`loose`) passes only under the label's own postcode. → the row to show the parcel at, or null.
+ */
+export function ownStreet(rows, { street, city = '', postcode = '', loose = false, home = () => false }) {
+  const town = (t) => (home(t) ? '*' : norm(t));
+  const wantTown = city ? town(city) : '';
+  let best = null, top = 0;
+  for (const r of rows) {
+    const pcOk = !!postcode && r.code === postcode;
+    const cityOk = !!wantTown && town(r.city) === wantTown && (!postcode || !r.code || r.code.slice(0, 2) === postcode.slice(0, 2));
+    if (!pcOk && !cityOk) continue;
+    let rank = sameStreet(r.street, street);
+    if (!rank && loose && pcOk && nearStreet(street, r.street)) rank = 0.5;
+    if (!rank) continue;
+    rank += (pcOk ? 0.25 : 0) + (cityOk ? 0.1 : 0);
+    if (rank > top) [best, top] = [r, rank];
+  }
+  return best;
+}
+
+/**
+ * The houses that stand next to one no registry has, the likeliest neighbour first: the number without
+ * its letter, then the numbers on the same side of the street, then those across it.
+ * "12A" → 12, 10, 14, 11; "300" → 298, 302, 299, 301.
+ */
+export function nextDoors(num) {
+  const m = tidyNum(num).match(/^(\d+)(.*)$/);
+  if (!m) return [];
+  const n = Number(m[1]);
+  const out = m[2] ? [n] : [];
+  for (const step of [-2, 2, -1, 1]) if (n + step > 0) out.push(n + step);
+  return out.slice(0, 4).map(String);
 }
 
 const SAME_SPOT = 300; // metres: address points closer than this are one place

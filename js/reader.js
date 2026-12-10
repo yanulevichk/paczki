@@ -1,7 +1,7 @@
 // Reading a label on the phone itself, without Claude: the text reader is run over the photo several
 // times in different ways until an address of the district comes out for certain.
 import { fold } from './addressdb.js';
-import { readLabelText, decide, findParcelCode } from './matcher.js';
+import { readLabelText, decide, findParcelCode, labelLines } from './matcher.js';
 import { awayGuesses, tidyNum } from './away.js';
 import { localOcr, findLabel } from './ocr.js';
 
@@ -12,6 +12,7 @@ const UPRIGHT = /ODB.ORCA|ADRESAT|TELEFON|KONTAKT|UWAGI|SEKCJA|TRACK/;
 // what any label has, whichever way up: a postcode, a long number
 const LABEL = /\d{2} ?[-–—] ?\d{3}(?!\d)|\d{9,}|NADAWCA|WARSZAWA/;
 const POSTCODE = /(?:^|[^\d])(\d{2}) ?[-–—] ?(\d{3})(?!\d)/g; // no lookbehind: older iPhones cannot parse one
+const ZIP = /Z[I1L]P ?C[O0]DE/; // the heading over the recipient's postcode, which GLS prints large
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -34,6 +35,8 @@ export async function readOnPhone(canvas, db, trace = null) {
   let best = { status: 'none', options: [] };
   let code = '';
   const codes = new Map(); // postcode -> how many times it was read with the label the right way up
+  const sent = new Map(); // postcode -> how many of those times it stood in the sender's block
+  const routed = new Set(); // postcodes read under "Zip code": the recipient's for certain
   const strange = new Map(); // "postcode|street|house" -> a street of another district and how many passes read it so
   const votes = new Map(); // address -> in how many passes it came out on top
   const done = new Set();
@@ -56,7 +59,15 @@ export async function readOnPhone(canvas, db, trace = null) {
   };
   const note = (r) => {
     if (!r) return;
-    for (const m of r.up.matchAll(POSTCODE)) codes.set(m[1] + '-' + m[2], (codes.get(m[1] + '-' + m[2]) || 0) + 1);
+    const lines = labelLines(r.text);
+    lines.forEach((line, i) => {
+      for (const m of line.up.matchAll(POSTCODE)) {
+        const pc = m[1] + '-' + m[2];
+        codes.set(pc, (codes.get(pc) || 0) + 1);
+        if (line.zone === -1) sent.set(pc, (sent.get(pc) || 0) + 1);
+        if (ZIP.test(line.up.slice(0, m.index)) || (i > 0 && ZIP.test(lines[i - 1].up))) routed.add(pc);
+      }
+    });
     const seen = new Set();
     for (const g of awayGuesses(r.text)) {
       const key = [g.postcode, fold(g.street).replace(/[^A-Z0-9]/g, ''), tidyNum(g.houses[0].num)].join('|');
@@ -74,7 +85,9 @@ export async function readOnPhone(canvas, db, trace = null) {
    */
   const stranger = () => {
     if (best.status !== 'none' || [...codes.keys()].some((c) => db.knowsPostcode(c))) return null;
-    const twice = [...codes].filter(([, times]) => times >= 2).sort((a, b) => b[1] - a[1])[0];
+    // A postcode seen only in the sender's block says nothing about where the parcel goes.
+    const theirs = ([pc, times]) => times >= 2 && (routed.has(pc) || (sent.get(pc) || 0) < times);
+    const twice = [...codes].filter(theirs).sort((a, b) => routed.has(b[0]) - routed.has(a[0]) || b[1] - a[1])[0];
     if (!twice) return null;
     const guesses = [...strange.values()].filter((g) => g.postcode === twice[0]).sort((a, b) => b.zone - a.zone || b.times - a.times).slice(0, 3);
     const g = guesses[0];
