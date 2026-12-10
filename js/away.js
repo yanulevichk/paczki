@@ -77,7 +77,8 @@ const tidyTown = (t) => String(t).replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, '').replac
 /**
  * A street of any town with a house number, as typed or as it stands on a label:
  * "ul. Puławska 100 m. 5, Piaseczno" → { street: 'Puławska', houses: [{ num: '100', apt: '5' }], city: 'Piaseczno', postcode: '' }.
- * `houses` lists every way to read the number, the likeliest first. Null when the text is not such an address.
+ * `houses` lists every way to read the number, the likeliest first; `number` is the number as it was written,
+ * with what follows it ("100 m. 5"). Null when the text is not such an address.
  */
 export function parseAnyAddress(text) {
   let t = String(text);
@@ -111,8 +112,9 @@ export function parseAnyAddress(text) {
     while (k > 1 && isTown(rest[k - 1])) k--;
     if (k < rest.length) city = tidyTown(rest.splice(k).join(' '));
   }
-  const houses = houseReadings(rest.join(' '));
-  return houses.length ? { street: words.join(' '), houses, city, postcode } : null;
+  const number = rest.join(' ').replace(/[\s,;:.-]+$/, '');
+  const houses = houseReadings(number);
+  return houses.length ? { street: words.join(' '), houses, city, postcode, number } : null;
 }
 
 const POSTCODE = /(?:^|[^\d])(\d{2})\s?[-–—~._]\s?(\d{3})(?!\d)/g;

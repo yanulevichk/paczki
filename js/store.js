@@ -7,12 +7,17 @@ const THEME = 'paczki.theme'; // read by a line in index.html before the first p
 const fresh = () => ({
   v: 1,
   seq: 0, // the last parcel number handed out
-  parcels: [], // { id, no, s: street, n: house number, apt, lat, lon, st: 'pool' | 'run' | 'done', approx, out, code, t }
+  // code: the track ID or the parcel number off the label; sig: the fingerprint of its address code (see codes.js)
+  parcels: [], // { id, no, s: street, n: house number, apt, lat, lon, st: 'pool' | 'run' | 'done', approx, out, code, sig, t }
   todo: [], // labels that were photographed but whose address still has to be confirmed
   run: null, // { keys: [stop key in visiting order], line: [[lat, lon]] | null, meters, road, t }
   notes: {}, // 'street|house number' -> the courier's own note: door code, entrance, floor
+  // how the labels were read: today { day, code, phone, ai } and Claude's answers this month { month, calls, usd }
+  tally: null,
   // theme: auto | light | dark; map: plan (the app's own drawing) | osm (ordinary map tiles)
-  settings: { want: 40, model: 'claude-opus-5-5', engine: 'auto', roads: true, theme: 'auto', sound: true, map: 'plan' },
+  // engine, for a label its codes do not settle: auto - the phone, Claude only when the phone is not sure;
+  //   ai - Claude at once; local - never Claude. shoot: the camera takes a label by itself when it sees its code.
+  settings: { want: 40, model: 'claude-opus-5-5', engine: 'auto', shoot: true, roads: true, theme: 'auto', sound: true, map: 'plan' },
 });
 
 export const store = {

@@ -9,7 +9,8 @@ import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLengt
 import { dist } from '../js/geo.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
 import { Plan } from '../js/plan.js';
-import { askClaude, parseAnswer, ReadError } from '../js/ocr.js';
+import { askClaude, parseAnswer, costOf, ReadError } from '../js/ocr.js';
+import { parseAddressCode, parseRoutingCode, labelCodes, mergeCodes, resolveCodes, fingerprint } from '../js/codes.js';
 
 const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
 const plan = new Plan(JSON.parse(await readFile(new URL('../data/map.json', import.meta.url), 'utf8')), { polygon: db.polygon });
@@ -334,11 +335,11 @@ const find = (rows, want, postcode = want.postcode || '') => choosePlace(ownRows
 
 test('a typed or printed address of any town is split into street, house, flat and town', () => {
   const p = (text) => parseAnyAddress(text);
-  assert.deepEqual(p('ul. Puławska 100 m. 5'), { street: 'Puławska', houses: [{ num: '100', apt: '5' }], city: '', postcode: '' });
-  assert.deepEqual(p('Puławska 5, Piaseczno'), { street: 'Puławska', houses: [{ num: '5', apt: '' }], city: 'Piaseczno', postcode: '' });
+  assert.deepEqual(p('ul. Puławska 100 m. 5'), { street: 'Puławska', houses: [{ num: '100', apt: '5' }], city: '', postcode: '', number: '100 m. 5' });
+  assert.deepEqual(p('Puławska 5, Piaseczno'), { street: 'Puławska', houses: [{ num: '5', apt: '' }], city: 'Piaseczno', postcode: '', number: '5' });
   assert.equal(p('Puławska 5 Piaseczno').city, 'Piaseczno');
   assert.equal(p('Warszawska 10 m 3 Konstancin-Jeziorna').city, 'Konstancin-Jeziorna');
-  assert.deepEqual(p('Jana Pawła II 20, 00-133 Warszawa'), { street: 'Jana Pawła II', houses: [{ num: '20', apt: '' }], city: 'Warszawa', postcode: '00-133' });
+  assert.deepEqual(p('Jana Pawła II 20, 00-133 Warszawa'), { street: 'Jana Pawła II', houses: [{ num: '20', apt: '' }], city: 'Warszawa', postcode: '00-133', number: '20' });
   assert.equal(p('Puławska nr 100A').street, 'Puławska');
   assert.equal(p('Puławska nr 100A').houses[0].num, '100A');
   assert.equal(p('al. Niepodległości 162').street, 'al. Niepodległości');
@@ -862,4 +863,110 @@ test('Claude: answers that are not an address', async () => {
   assert.equal(parseAnswer('{"found":false}').found, false);
   assert.throws(() => parseAnswer('no braces here'));
   assert.throws(() => parseAnswer('[1, 2]'));
+});
+
+// ---------- the square codes of a label ----------
+
+const addrCode = (line, town = 'Warszawa') => `A|Jan Testowy|${line}|${town}||REF1||`.padEnd(113);
+const routeCode = (track, pc, route = '1203') => `APL5400PL51006160110995616aaabbZe${track}AAe         2B  ${route}${pc} 0027400100154004994`;
+const onLabelCodes = (line, town, pc = '', track = 'ZFA6XU9Y') => labelCodes([{ text: addrCode(line, town), x: 0, y: 0, size: 0 }, ...(pc ? [{ text: routeCode(track, pc), x: 0, y: 0, size: 0 }] : [])]);
+
+test('codes: the address code gives the street line and the town, never the name', () => {
+  assert.deepEqual(parseAddressCode(addrCode('Zupnicza 26/79')), { street: 'Zupnicza', number: '26/79', city: 'Warszawa' });
+  assert.deepEqual(parseAddressCode(addrCode('POLANKI 20', 'Duchnow')), { street: 'POLANKI', number: '20', city: 'Duchnow' });
+  assert.equal(parseAddressCode('B|x|Sielecka 10|Warszawa'), null);
+  assert.equal(parseAddressCode(addrCode('Paczkomat')), null);
+});
+
+test('codes: a line that fills its 20 characters is believed only up to its last gap', () => {
+  // the town began in the same field and was cut: the number before the comma is whole
+  assert.deepEqual(parseAddressCode(addrCode('Omulewska 26/79, War', 'WARSZAWA')), { street: 'Omulewska', number: '26/79', city: 'WARSZAWA' });
+  assert.equal(parseAddressCode(addrCode('ul.Fajansowa 1, GLS ', 'GLS WARSZAWA II')).number, '1');
+  // the number runs to the end of the field: "100" may have been "100A", so the code settles nothing
+  assert.equal(parseAddressCode(addrCode('Jana Sobieskiego 100')), null);
+  // the street name itself was cut
+  assert.equal(parseAddressCode(addrCode('Aleja Niepodleglosci')), null);
+});
+
+test('codes: the routing code gives the track ID and the postcode by their columns', () => {
+  assert.deepEqual(parseRoutingCode('APL5400PL51006160110995616aaabbZeZFA6XU9YAAe         2B  120304-128 0027400100154004994'), { track: 'ZFA6XU9Y', postcode: '04-128' });
+  assert.deepEqual(parseRoutingCode('APL6200PL51006163015297616aaaaalqZITKYDF0BBDe        9R85999951-999 0001000100162002552'), { track: 'ZITKYDF0', postcode: '51-999' });
+  assert.deepEqual(parseRoutingCode('APL8400PL51006160112175616aaaa0MjZSYNQRJ2BBD         1A  518005-462 00162015003084000057'), { track: 'ZSYNQRJ2', postcode: '05-462' });
+  assert.equal(parseRoutingCode(addrCode('Sielecka 10')), null);
+  assert.equal(parseRoutingCode('APL5400PL5100'), null);
+});
+
+test('codes: of several labels in one picture the one in the middle counts, with the routing code beside it', () => {
+  const found = [
+    { text: addrCode('Sielecka 10'), x: 500, y: 500, size: 100 },
+    { text: routeCode('AAAAAAA1', '00-738'), x: 850, y: 500, size: 100 },
+    { text: addrCode('Chelmska 21'), x: 500, y: 1900, size: 100 },
+    { text: routeCode('BBBBBBB2', '00-724'), x: 850, y: 1900, size: 100 },
+  ];
+  const top = labelCodes(found, { x: 600, y: 600 });
+  assert.equal(top.address.street, 'Sielecka');
+  assert.equal(top.track, 'AAAAAAA1');
+  const low = labelCodes(found, { x: 600, y: 1800 });
+  assert.equal(low.address.street, 'Chelmska');
+  assert.equal(low.track, 'BBBBBBB2');
+  // a routing code far from the address code is another label's
+  const lone = labelCodes([found[0], found[3]], { x: 600, y: 600 });
+  assert.equal(lone.track, '');
+  assert.equal(lone.routed, false);
+  assert.equal(labelCodes([{ text: 'https://example.com', x: 0, y: 0, size: 10 }]), null);
+});
+
+test('codes: two looks at one label add up, a look at another label does not', () => {
+  const a = labelCodes([{ text: addrCode('Sielecka 10'), x: 0, y: 0, size: 0 }]);
+  const b = onLabelCodes('Sielecka 10', 'Warszawa', '00-738');
+  assert.equal(mergeCodes(a, b).track, 'ZFA6XU9Y');
+  assert.equal(mergeCodes(a, null), a);
+  const other = onLabelCodes('Chelmska 21', 'Warszawa', '00-724', 'BBBBBBB2');
+  assert.equal(mergeCodes(a, other), a);
+});
+
+test('codes: the fingerprint tells labels apart and says nothing of what was written', () => {
+  const one = fingerprint(addrCode('Sielecka 10').trimEnd());
+  assert.equal(one, fingerprint(addrCode('Sielecka 10').trimEnd()));
+  assert.notEqual(one, fingerprint(addrCode('Sielecka 11').trimEnd()));
+  assert.match(one, /^#[0-9a-z]{8,14}$/);
+  assert.equal(labelCodes([{ text: addrCode('Sielecka 10'), x: 0, y: 0, size: 0 }]).sig, one);
+});
+
+test('codes: a house of the district is settled by the code alone', () => {
+  const res = resolveCodes(onLabelCodes('Sielecka 10/5', 'Warszawa', '00-738'), db);
+  assert.equal(res.status, 'ok');
+  assert.equal(addr(res), 'Sielecka 10 m 5');
+  assert.equal(res.read.parcel, 'ZFA6XU9Y');
+  assert.equal('name' in res.read, false);
+  // the code is written without Polish letters
+  assert.equal(resolveCodes(onLabelCodes('Chelmska 21', 'Warszawa'), db).best.street.name, 'Chełmska');
+});
+
+test('codes: an address of another place is known as a stranger at once', () => {
+  const res = resolveCodes(onLabelCodes('Zupnicza 26/79', 'Warszawa', '04-128'), db);
+  assert.equal(res.status, 'outside');
+  assert.equal(res.read.street, 'Zupnicza');
+  assert.equal(res.read.building, '26/79');
+  assert.equal(res.read.postcode, '04-128');
+  assert.equal(resolveCodes(onLabelCodes('POLANKI 20', 'Duchnow'), db).status, 'outside');
+});
+
+test('codes: what the code does not settle is left to the reading of the photo', () => {
+  // a street one letter away from a street of the district is rather another street...
+  assert.equal(resolveCodes(onLabelCodes('Sielecja 10', 'Warszawa'), db), null);
+  // ...unless the postcode of the label is that street's
+  assert.equal(resolveCodes(onLabelCodes('Sielecja 10', 'Warszawa', '00-738'), db).status, 'ok');
+  assert.equal(resolveCodes(onLabelCodes('Jana Sobieskiego 100', 'Warszawa'), db), null);
+  assert.equal(resolveCodes(labelCodes([{ text: routeCode('ZFA6XU9Y', '00-738'), x: 0, y: 0, size: 0 }]), db), null);
+  assert.equal(resolveCodes(null, db), null);
+});
+
+test('Claude: what an answer cost is counted from the tokens it took', async () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+  near(costOf({ model: 'claude-opus-5-5', input: 4000, output: 400 }), 0.024);
+  near(costOf({ model: 'claude-sonnet-5-5', input: 4000, output: 400 }), 0.012);
+  near(costOf({ model: 'claude-haiku-5-5', input: 4000, output: 400 }), 0.0006);
+  // a model the list does not know is priced as the one that was asked
+  near(costOf({ model: 'claude-next-9', asked: 'claude-sonnet-5-5', input: 1e6, output: 0 }), 2);
 });

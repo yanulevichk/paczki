@@ -6,7 +6,7 @@
 //   map tiles       - cached as they are looked at, so the streets around the district stay visible without signal
 // Requests to Claude, the address registry, the address search and the routing server are never touched.
 // The number is the build's: the same as VERSION in js/app.js and as version.json. Raise all three with every release.
-const APP = 'paczki-app-v6';
+const APP = 'paczki-app-v7';
 const LIBS = 'paczki-libs-v1';
 const TILES = 'paczki-tiles-v1';
 
@@ -24,6 +24,7 @@ const SHELL = [
   './js/geo.js',
   './js/store.js',
   './js/ocr.js',
+  './js/codes.js',
   './js/prep.js',
   './js/reader.js',
   './js/services.js',

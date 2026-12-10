@@ -1,4 +1,4 @@
-// Reading a label photo. Two engines:
+// Reading a label photo as text, when the label's codes have not settled the address (codes.js). Two engines:
 //   aiRead   - Claude looks at the photo and returns the recipient address as fields (needs the user's API key)
 //   localOcr - Tesseract runs on the phone and returns raw text (free, works offline once downloaded)
 // Both libraries are loaded only when first needed.
@@ -17,6 +17,27 @@ export const MODELS = [
 
 // Opus and Sonnet can hand a declined request to another model on the server side; Haiku 5.5 has no such fallback.
 const HAS_SERVER_FALLBACK = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
+
+// US dollars for a million tokens, [read, written]: the models of the list and the ones a declined request may be
+// handed to. A longer id comes before the one it begins with. The bill itself is in Claude Console.
+const PRICES = [
+  ['claude-opus-5-5', 4, 20],
+  ['claude-sonnet-5-5', 2, 10],
+  ['claude-haiku-5-5', 0.1, 0.5],
+  ['claude-opus-5', 5, 25],
+  ['claude-opus-4-8', 5, 25],
+  ['claude-sonnet-5', 2, 10],
+];
+
+/**
+ * About what one answer cost, in US dollars. usage: { model, asked, input, output }, where `model` is the one
+ * that answered and `asked` the one the request named; a model the list does not know is priced as the asked one.
+ */
+export function costOf({ model = '', asked = '', input = 0, output = 0 }) {
+  const find = (id) => PRICES.find(([name]) => String(id).startsWith(name));
+  const [, read, written] = find(model) || find(asked) || PRICES[0];
+  return (input * read + output * written) / 1e6;
+}
 
 /** kind: auth | denied | billing | model | rate | network | server | refused | format | request | other */
 export class ReadError extends Error {
@@ -141,16 +162,17 @@ export function parseAnswer(text) {
 /**
  * Ask Claude for the recipient address on a label photo.
  * Returns { found, street, building, apartment, postcode, city, parcel }.
+ * onUsage({ model, asked, input, output }) is told how many tokens the answer took: see costOf().
  */
-export async function aiRead(canvas, { apiKey, model, streets, city }) {
+export async function aiRead(canvas, { apiKey, model, streets, city, onUsage = null }) {
   const Anthropic = await loadSdk();
   // The key belongs to the person using this phone and goes straight from their browser to Anthropic.
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 30000 });
-  return askClaude(Anthropic, client, canvas, { model, streets, city });
+  return askClaude(Anthropic, client, canvas, { model, streets, city, onUsage });
 }
 
 /** The request itself, apart from the library that carries it: the tests hand in a client of their own. */
-export async function askClaude(Anthropic, client, canvas, { model, streets, city }) {
+export async function askClaude(Anthropic, client, canvas, { model, streets, city, onUsage = null }) {
   const data = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
   const request = (shape) => {
     const params = {
@@ -187,6 +209,12 @@ export async function askClaude(Anthropic, client, canvas, { model, streets, cit
     }
   }
 
+  // an answer is paid for whatever it says, a refusal included
+  if (onUsage && response.usage) {
+    try {
+      onUsage({ model: String(response.model || model), asked: model, input: Number(response.usage.input_tokens) || 0, output: Number(response.usage.output_tokens) || 0 });
+    } catch {}
+  }
   if (response.stop_reason === 'refusal') throw new ReadError('refused', 'Claude отказался читать это фото.');
   const text = (response.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
   try {

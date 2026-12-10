@@ -7,7 +7,8 @@ import { readOnPhone } from './reader.js';
 import { groupStops, stopKey, pickClusters, optimizeOrder, matrixOf, pathLength } from './planner.js';
 import { dist, bounds } from './geo.js';
 import { store } from './store.js';
-import { aiRead, checkModel, warmLocalOcr, MODELS } from './ocr.js';
+import { aiRead, checkModel, warmLocalOcr, costOf, MODELS } from './ocr.js';
+import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
 import { registryFind, osmFind, osmAbout, roadMatrix, roadLegs } from './services.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
@@ -16,7 +17,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 6;
+const VERSION = 7;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -248,8 +249,8 @@ const sided = (spot) => ({ ...spot, ...sideAt(spot.lat, spot.lon, !!spot.rough) 
  */
 function addParcel(spot) {
   if (!state.parcels.length) state.seq = 0;
-  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out, far, zone, code = '' } = sided(fitSpot(sided({ c: '', pc: '', ...spot })));
-  const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), no: ++state.seq, s, n, apt, c, pc, lat, lon, st: 'pool', approx, rough, out, far, zone, code, t: Date.now() };
+  const { s, n, apt = '', c = '', pc = '', lat, lon, approx = false, rough = '', out, far, zone, code = '', sig = '' } = sided(fitSpot(sided({ c: '', pc: '', ...spot })));
+  const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), no: ++state.seq, s, n, apt, c, pc, lat, lon, st: 'pool', approx, rough, out, far, zone, code: code || '', sig: sig || '', t: Date.now() };
   // a parcel for an address that is already in the run goes with it
   if (state.run && state.run.keys.includes(keyOf(p))) p.st = 'run';
   state.parcels.push(p);
@@ -290,7 +291,7 @@ const parcelOf = (job) => (job && job.state === 'ok' && job.parcelId ? state.par
 function put(job, spot) {
   const old = parcelOf(job);
   if (job) job.moved = !!old;
-  return old ? moveParcel(old, spot) : addParcel({ ...spot, code: job ? job.code : '' });
+  return old ? moveParcel(old, spot) : addParcel({ ...spot, code: job ? job.code : '', sig: job ? job.sig : '' });
 }
 
 const fromCand = (c) => sided({ s: c.street.name, n: c.num, apt: c.apt || '', lat: c.entry.lat, lon: c.entry.lon });
@@ -317,7 +318,7 @@ function commit() {
   // labels that still wait for an answer survive a restart of the app (without their photos)
   state.todo = jobs
     .filter((j) => j.state === 'ask' || j.state === 'foreign' || j.state === 'dup')
-    .map(({ state: st, title, note, why, guess, options, read, code, spot, asks, places, tried }) => ({ state: st, title, note, why, guess, options, read, code, spot, asks, places, tried }));
+    .map(({ state: st, title, note, why, guess, options, read, code, sig, spot, asks, places, tried }) => ({ state: st, title, note, why, guess, options, read, code, sig, spot, asks, places, tried }));
   if (!store.save(state)) toast('Память телефона переполнена: изменения могут не сохраниться', 'bad');
   render();
 }
@@ -381,6 +382,7 @@ async function startCamera() {
       await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
     } catch {}
     camState = 'live';
+    liveStart();
     try {
       if (navigator.wakeLock && !wake) {
         wake = await navigator.wakeLock.request('screen');
@@ -398,6 +400,7 @@ async function startCamera() {
 }
 
 function stopCamera() {
+  liveStop();
   if (stream) for (const t of stream.getTracks()) t.stop();
   stream = null;
   track = null;
@@ -411,14 +414,14 @@ function stopCamera() {
 }
 
 /** The part of the camera picture that is actually visible in the finder, scaled down for reading. */
-function grabFrame() {
+function grabFrame(side = MAX_SIDE) {
   const v = $('video');
   const vw = v.videoWidth, vh = v.videoHeight;
   if (!vw || !vh) return null;
   const box = v.getBoundingClientRect();
   const scale = Math.max(box.width / vw, box.height / vh) || 1;
   const sw = Math.min(vw, box.width / scale), sh = Math.min(vh, box.height / scale);
-  const k = Math.min(1, MAX_SIDE / Math.max(sw, sh));
+  const k = Math.min(1, side / Math.max(sw, sh));
   const c = document.createElement('canvas');
   c.width = Math.round(sw * k);
   c.height = Math.round(sh * k);
@@ -461,12 +464,94 @@ function shoot() {
     toast('Камера ещё не готова', 'bad');
     return;
   }
+  // the label in sight has been taken by hand: the camera does not take it once more by itself
+  if (sight) sight.shot = true;
+  blink();
+  signal('shot');
+  enqueue(canvas);
+}
+
+/** The finder blinks: a label has been taken. */
+function blink() {
   const flash = $('flash');
   flash.classList.remove('on');
   void flash.offsetWidth;
   flash.classList.add('on');
+}
+
+// ---------- the camera takes a label by itself ----------
+
+// While the finder is open its picture is searched for the codes of a label a few times a second. A label
+// held in view for a moment is taken without a press of the button: the hands stay on the parcel.
+const LIVE_SIDE = 1280;
+const DWELL = 350; // ms a label has to stay in sight: a sweep of the camera across a heap is shorter
+const ROUTE_WAIT = 900; // ms its routing code is waited for: that code tells the parcels of one consignment apart
+const GONE = 3000; // ms out of sight after which a label counts as shown anew
+let liveTimer = 0;
+let liveRun = 0;
+let liveTurn = 0;
+let liveQuiet = 0; // the code reader did not load: no new try before this moment
+let sight = null; // { sig, track, since, at, shot, codes }: the label in sight
+
+const liveWanted = () => tab === 'scan' && camState === 'live' && !document.hidden && state.settings.shoot !== false;
+
+function liveStart() {
+  if (liveTimer || !liveWanted()) return;
+  const run = ++liveRun;
+  liveTimer = setTimeout(() => liveTick(run), 400);
+}
+
+function liveStop() {
+  liveRun++;
+  clearTimeout(liveTimer);
+  liveTimer = 0;
+  sight = null;
+}
+
+async function liveTick(run) {
+  const t0 = performance.now();
+  try {
+    if (!sheetOpen() && queue.length + busy < 2 && Date.now() >= liveQuiet) await liveLook();
+  } catch {}
+  if (run !== liveRun) return; // stopped meanwhile, and maybe started anew
+  // a slow phone looks less often, so that the picture in the finder stays smooth
+  liveTimer = liveWanted() ? setTimeout(() => liveTick(run), Math.max(220, Math.round((performance.now() - t0) * 1.5))) : 0;
+}
+
+async function liveLook() {
+  const frame = grabFrame(LIVE_SIDE);
+  if (!frame) return;
+  let codes;
+  try {
+    codes = await scanCodes(frame, { quick: true, turn: liveTurn++ });
+  } catch {
+    liveQuiet = Date.now() + 20000; // the reader is downloaded on its first use: without signal it is not there yet
+    return;
+  }
+  const now = Date.now();
+  if (sight && now - sight.at > GONE) sight = null;
+  if (!codes || !codes.sig) return;
+  const same = sight && sight.sig === codes.sig && (!sight.track || !codes.track || sight.track === codes.track);
+  if (!same) {
+    sight = { sig: codes.sig, track: codes.track, since: now, at: now, shot: false, codes };
+    return;
+  }
+  const gap = now - sight.at;
+  sight.at = now;
+  sight.codes = mergeCodes(codes, sight.codes);
+  sight.track = sight.codes.track;
+  if (sight.shot) return; // taken already: it counts anew once it has been out of sight
+  if (gap > 1500) {
+    sight.since = now; // it was away for a moment: the look starts over
+    return;
+  }
+  if (now - sight.since < DWELL || (!sight.codes.routed && now - sight.since < ROUTE_WAIT)) return;
+  const canvas = grabFrame();
+  if (!canvas || !liveWanted()) return;
+  sight.shot = true;
+  blink();
   signal('shot');
-  enqueue(canvas);
+  enqueue(canvas, { seen: sight.codes, auto: true });
 }
 
 async function toggleTorch() {
@@ -522,13 +607,54 @@ function aiFine() {
   clearTimeout(aiWake);
 }
 
-function enqueue(canvas) {
-  const job = { id: ++jobSeq, state: 'reading', title: 'Читаю этикетку', note: '', why: '', thumb: thumbOf(canvas), mode: state.run ? scanMode : 'add', guess: '', options: [], read: null, code: '' };
+/** `seen`: the codes the live camera has read off this label already, see liveLook(). */
+function enqueue(canvas, { seen = null } = {}) {
+  const job = { id: ++jobSeq, state: 'reading', title: 'Читаю этикетку', note: '', why: '', thumb: thumbOf(canvas), mode: state.run ? scanMode : 'add', guess: '', options: [], read: null, code: '', sig: '' };
   jobs.unshift(job);
   trimJobs();
   renderFeed();
-  queue.push({ job, canvas });
+  queue.push({ job, canvas, seen });
   pump();
+}
+
+// ---------- who read the labels, and what Claude cost ----------
+
+const today = () => new Date().toLocaleDateString('sv');
+
+function tally() {
+  const day = today(), month = day.slice(0, 7);
+  let t = state.tally;
+  if (!t || typeof t !== 'object') t = state.tally = { day, code: 0, phone: 0, ai: 0, month, calls: 0, usd: 0 };
+  if (t.day !== day) Object.assign(t, { day, code: 0, phone: 0, ai: 0 });
+  if (t.month !== month) Object.assign(t, { month, calls: 0, usd: 0 });
+  return t;
+}
+
+/** A label was read by: code | phone | ai. */
+function count(kind) {
+  tally()[kind]++;
+}
+
+/** Claude answered: the tokens it took are turned into money, see costOf(). */
+function spent(usage) {
+  const t = tally();
+  t.calls++;
+  t.usd += costOf(usage);
+}
+
+/** Money for a person: "меньше цента", "3 ¢", "1,25 $". */
+function money(usd) {
+  if (usd <= 0) return '0 $';
+  if (usd < 0.01) return 'меньше цента';
+  return usd < 1 ? `${Math.round(usd * 100)}${NB}¢` : `${usd.toFixed(2).replace('.', ',')}${NB}$`;
+}
+
+function tallyText() {
+  const t = tally();
+  const read = t.code + t.phone + t.ai;
+  const lines = [read ? `Сегодня прочитано: ${read}. По коду ${t.code}, телефоном ${t.phone}, через Claude ${t.ai}.` : 'Сегодня этикеток ещё не было.'];
+  lines.push(t.calls ? `Claude в этом месяце: запросов ${t.calls}, примерно ${money(t.usd)}. Точный счёт в Claude Console.` : 'Claude в этом месяце не спрашивали: расход ноль.');
+  return lines.join(' ');
 }
 
 function trimJobs() {
@@ -541,9 +667,9 @@ function trimJobs() {
 
 function pump() {
   while (busy < 3 && queue.length) {
-    const { job, canvas } = queue.shift();
+    const { job, canvas, seen } = queue.shift();
     busy++;
-    readLabel(job, canvas)
+    readLabel(job, canvas, seen)
       .catch((e) => failed(job, e && e.kind === 'network' ? e.message : 'Сними ещё раз или впиши адрес руками'))
       .finally(() => {
         busy--;
@@ -553,24 +679,65 @@ function pump() {
   }
 }
 
-async function readLabel(job, canvas) {
-  let res = null;
-  if (aiOn() && Date.now() >= aiPause.until) {
-    try {
-      const fields = await aiRead(canvas, { apiKey: store.getKey(), model: state.settings.model, streets: db.streets.map((s) => s.name), city: db.city });
-      aiFine();
-      job.read = fields;
-      job.code = fold(fields.parcel).replace(/[^A-Z0-9]/g, '');
-      res = resolveFields(fields, db);
-    } catch (e) {
-      aiTrouble(e);
+/** The phone's own reading needs no second opinion: a house of the base, or another town's address read the same twice. */
+const phoneSure = (res) => res.status === 'ok' || (res.status === 'outside' && !!res.guesses && !!res.guesses[0] && res.guesses[0].times >= 2);
+
+/**
+ * A label is read the cheapest way that settles it:
+ *   1. its square codes: exact, at once, free (codes.js);
+ *   2. the text on the photo, by the phone;
+ *   3. Claude, when there is a key. With "auto" only when the phone is not sure; with "ai" in place of the phone.
+ */
+async function readLabel(job, canvas, seen = null) {
+  let codes = seen;
+  if (!codes || !codes.sig || !codes.routed) codes = mergeCodes(seen, await scanCodes(canvas).catch(() => null));
+  if (codes) {
+    job.code = codes.track;
+    job.sig = codes.sig;
+    const res = resolveCodes(codes, db);
+    if (res) {
+      job.read = res.read;
+      count('code');
+      return settle(job, res);
     }
   }
+
+  const claude = async () => {
+    if (!aiOn() || Date.now() < aiPause.until) return null;
+    try {
+      const fields = await aiRead(canvas, { apiKey: store.getKey(), model: state.settings.model, streets: db.streets.map((s) => s.name), city: db.city, onUsage: spent });
+      aiFine();
+      job.read = fields;
+      if (!job.code) job.code = fold(fields.parcel).replace(/[^A-Z0-9]/g, '');
+      count('ai');
+      return resolveFields(fields, db);
+    } catch (e) {
+      aiTrouble(e);
+      return null;
+    }
+  };
+
+  let res = state.settings.engine === 'ai' ? await claude() : null;
   if (!res) {
-    res = await readOnPhone(canvas, db);
-    if (!job.code) job.code = res.code;
+    const phone = await readOnPhone(canvas, db);
+    if (!job.code) job.code = phone.code;
+    if (state.settings.engine !== 'ai' && !phoneSure(phone)) res = await claude();
+    if (!res) {
+      res = phone;
+      count('phone');
+    }
   }
   await settle(job, res);
+}
+
+/** The parcel this label was taken off before, if any. */
+function twinOf(job) {
+  return state.parcels.find((p) => {
+    if (job.code && p.code && p.code === job.code) return true;
+    // The address code is the same on every parcel of one consignment: it tells a repeat only while the
+    // track IDs do not say otherwise.
+    return !!job.sig && p.sig === job.sig && !(job.code && p.code && job.code.length === p.code.length);
+  });
 }
 
 async function settle(job, res) {
@@ -884,7 +1051,7 @@ function sameStop(stop, a) {
 }
 
 function accept(job, spot, note = '') {
-  const twin = job.code && state.parcels.find((p) => p.code && p.code === job.code);
+  const twin = twinOf(job);
   if (twin && !job.forced) {
     job.state = 'dup';
     job.title = label(twin);
@@ -894,7 +1061,7 @@ function accept(job, spot, note = '') {
     showStamp('edge', 'Уже снята', label(twin), { icon: 'map', go: () => showParcel(twin) }, twin.no);
     return;
   }
-  const p = addParcel({ ...spot, code: job.code });
+  const p = addParcel({ ...spot, code: job.code, sig: job.sig });
   finish(job, p, note);
   // on the scan screen the stamp says it; elsewhere a line at the bottom does
   if (p.far && tab !== 'scan') toast(`${label(p)}: ${NOT_OURS}. ` + (p.rough ? 'Метку поставил примерно.' : 'Метку на карту поставил.'));
@@ -1061,7 +1228,7 @@ function renderFinder() {
   $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : 'Открыть камеру';
   const chip = $('engine-chip');
   const claude = aiOn() && !aiResting();
-  chip.textContent = claude ? 'Читает Claude' : aiResting() ? 'Читает телефон, Claude молчит' : 'Читает телефон';
+  chip.textContent = claude ? (state.settings.engine === 'ai' ? 'Код, потом Claude' : 'Код, телефон, Claude') : aiResting() ? 'Код и телефон, Claude молчит' : 'Код и телефон';
   chip.className = 'chip' + (claude ? '' : ' off');
 }
 
@@ -1075,9 +1242,9 @@ function renderScan() {
 
 function renderFeed() {
   const feed = $('feed');
-  feed.dataset.empty = aiOn()
-    ? 'Наведи камеру на этикетку так, чтобы адрес получателя попал в кадр, и нажми кнопку.'
-    : 'Наведи камеру на этикетку так, чтобы адрес получателя попал в кадр, и нажми кнопку. Чтобы читало точнее, добавь ключ Claude в настройках.';
+  feed.dataset.empty = state.settings.shoot !== false
+    ? 'Наведи камеру на этикетку и подержи: как только увижу её квадратный код, сниму сам и скажу, твоя пачка или нет. Если код заклеен или смят, нажми кнопку.'
+    : 'Наведи камеру на этикетку так, чтобы адрес и квадратный код попали в кадр, и нажми кнопку.';
   fill(feed, ...jobs.slice(0, 14).map(jobRow));
 }
 
@@ -2354,9 +2521,18 @@ function openSettings() {
       h('p', { class: 'hint' }, 'Ключ выдаёт Claude Console: platform.claude.com, раздел API keys. Там же стоит поставить лимит расходов. С ключом фото этикетки уходит в Anthropic, и адрес читается точно, даже рукописный.'),
       h('div', { class: 'field' }, h('label', { for: 'model-select' }, 'Модель'), model),
       modelState,
-      h('p', { class: 'hint' }, 'Одна этикетка на Opus 5.5 стоит один-два цента, сорок пачек выйдут дешевле доллара. Если Opus или Sonnet откажется читать фото, запрос сам перейдёт к запасной модели.'),
-      seg('Кто читает этикетки', state.settings.engine, [['auto', 'Claude, если есть ключ'], ['local', 'Только телефон']], (v) => { state.settings.engine = v; store.save(state); render(); }),
-      h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await warmLocalOcr()) ? 'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон'),
+      h('p', { class: 'hint' }, 'Одна этикетка через Claude стоит примерно: Opus 5.5 два цента, Sonnet 5.5 один цент, Haiku 5.5 меньше десятой цента. Если Opus или Sonnet откажется читать фото, запрос сам перейдёт к запасной модели.'),
+      h('p', { class: 'hint' }, 'Сначала приложение читает квадратный код этикетки: в нём зашит адрес, это мгновенно, точно и бесплатно. Ниже выбор, кто читает этикетку, если код не разобрался.'),
+      seg('Если код не прочитался', ['ai', 'local'].includes(state.settings.engine) ? state.settings.engine : 'auto', [['auto', 'Телефон, Claude в трудных случаях'], ['ai', 'Сразу Claude'], ['local', 'Только телефон']], (v) => { state.settings.engine = v; store.save(state); render(); }),
+      toggle('Снимать самому, когда виден код', state.settings.shoot !== false, (on) => {
+        state.settings.shoot = on;
+        store.save(state);
+        if (on) liveStart();
+        else liveStop();
+        render();
+      }),
+      h('p', { class: 'hint' }, tallyText()),
+      h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await Promise.all([warmLocalOcr(), warmCodes()])).every(Boolean) ?'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон'),
       offline,
     ),
     block(
@@ -2632,7 +2808,10 @@ async function boot() {
   } catch {}
 
   // for testing from the console: feed a photo (Blob or File) as if it had been shot, look at what the app holds
-  window.paczki = { addPhoto: async (blob) => enqueue(await fileToCanvas(blob)), peek: () => ({ map, plan, planTiles, state }) };
+  window.paczki = { addPhoto: async (blob) => enqueue(await fileToCanvas(blob)), peek: () => ({ map, plan, planTiles, state, jobs }) };
+
+  // the code reader is fetched once and then kept by the service worker: after that it works without signal
+  setTimeout(warmCodes, 2500);
 
   const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || local)) navigator.serviceWorker.register('./sw.js').catch(() => {});
