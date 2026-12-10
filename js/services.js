@@ -1,13 +1,14 @@
-// Two optional online helpers. The app works without them and quietly falls back.
+// Optional online helpers. The app works without them and quietly falls back.
 //   registryFind - the Polish state address registry (GUGiK) locates a building the district base does not have
+//   osmFind - OpenStreetMap's search (Nominatim) locates a building of another district that the registry does not find
 //   roadMatrix / roadLegs - a public routing server (OSRM) measures real driving between stops
-// Only a street with a house number, or bare coordinates, are sent: never names or flat numbers.
+// Only a town, a street with a house number, a postcode, or bare coordinates are sent: never names or flat numbers.
 
-async function getJson(url, timeout) {
+async function getJson(url, timeout, referrerPolicy = 'no-referrer') {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
   try {
-    const r = await fetch(url, { signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const r = await fetch(url, { signal: ctl.signal, credentials: 'omit', referrerPolicy });
     if (!r.ok) throw new Error('http ' + r.status);
     return await r.json();
   } finally {
@@ -33,6 +34,47 @@ export async function registryFind(city, street, num, timeout = 7000) {
       lon: parseFloat(r.x),
     }))
     .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+}
+
+const OSM_SEARCH = 'https://nominatim.openstreetmap.org/search';
+const osmSeen = new Map();
+let osmTurn = Promise.resolve();
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * The same question to OpenStreetMap's search. It knows what the registry does not: a street by its last
+ * word alone ("Andersa") and a town written without Polish letters ("Zabki"). With no town given,
+ * the postcode narrows the search. Rows come back in the registry's shape; only buildings are kept.
+ * The public server asks for one request a second at most and for the app to name itself, so the calls
+ * wait for each other, an answer is asked for only once, and the address of this site goes along.
+ */
+export function osmFind(city, street, num, postcode = '', timeout = 8000) {
+  const params = { street: `${num} ${street}`, countrycodes: 'pl', format: 'jsonv2', addressdetails: '1', limit: '10', 'accept-language': 'pl' };
+  if (city) params.city = city;
+  else if (postcode) params.postalcode = postcode;
+  else return Promise.resolve([]);
+  const url = OSM_SEARCH + '?' + new URLSearchParams(params);
+  const ask = async () => {
+    if (osmSeen.has(url)) return osmSeen.get(url);
+    const json = await getJson(url, timeout, 'strict-origin-when-cross-origin');
+    const rows = (Array.isArray(json) ? json : [])
+      .filter((x) => x && x.address && x.address.house_number)
+      .map((x) => ({
+        street: String(x.address.road || x.address.pedestrian || x.address.square || x.address.place || ''),
+        number: String(x.address.house_number),
+        code: String(x.address.postcode || ''),
+        city: String(x.address.city || x.address.town || x.address.village || x.address.hamlet || ''),
+        lat: parseFloat(x.lat),
+        lon: parseFloat(x.lon),
+      }))
+      .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+    osmSeen.set(url, rows);
+    return rows;
+  };
+  if (osmSeen.has(url)) return Promise.resolve(osmSeen.get(url));
+  const run = osmTurn.then(ask);
+  osmTurn = run.then(() => pause(1100), () => pause(1100));
+  return run;
 }
 
 const ROUTER = 'https://router.project-osrm.org';

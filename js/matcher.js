@@ -1,5 +1,6 @@
 // Turns what was read from a label into an address of the district.
 // Two inputs are supported: raw OCR text (on-device reading) and structured fields (Claude).
+// (A label that is not of the district is dealt with in away.js.)
 import { fold, editDistance, maxErr, parseHouse } from './addressdb.js';
 
 // Written without lookbehind on purpose: an older iPhone cannot parse one, and then nothing starts at all.
@@ -9,7 +10,7 @@ const RECIPIENT = ['ODBIORCA', 'ADRESAT', 'RECEIVER', 'DOSTAWA'];
 const SENDER = ['NADAWCA', 'SENDER', 'ZWROT'];
 // Words every label carries. A misread one must not pass for a street ("Track ID" once read as "Tracka 10"
 // and matched Turecka), so a name that is at least as close to one of these as to the street is dropped.
-const FORM_WORDS = [
+export const FORM_WORDS = [
   'TRACK', 'TRACKID', 'SEKCJA', 'ODBIORCA', 'NADAWCA', 'KONTAKT', 'TELEFON', 'UWAGI', 'CUSTOMER', 'CONTACT', 'CUSTREF',
   'ZIPCODE', 'INFORMACJE', 'OCHRONIE', 'DANYCH', 'OSOBOWYCH', 'GRUPIE', 'STRONIE', 'ZNAJDUJA', 'WARSZAWA', 'WARSAW',
   'POLSKA', 'POLAND', 'PACZKA', 'PACZEK', 'CENTRUM', 'ADRESAT', 'DOSTAWA', 'ZWROT', 'POBRANIE', 'WAGA', 'DATA',
@@ -23,14 +24,12 @@ function heads(up, tokens, words) {
 }
 
 /**
- * Find district addresses in OCR text. A label carries a lot of other text (sender, depot codes,
- * names that look like streets), so every hit is scored: how well the street name matches, whether
- * a house number follows and really exists on that street, whether a district postcode is nearby,
- * and whether the line stands in the recipient's or in the sender's block.
+ * The lines of OCR text, each with the block it stands in:
+ * zone 1 after an "Odbiorca" heading, -1 after "Nadawca", 0 before either.
  */
-export function readLabelText(text, db) {
-  let zone = 0; // 1 after an "Odbiorca" heading, -1 after "Nadawca"
-  const lines = String(text)
+export function labelLines(text) {
+  let zone = 0;
+  return String(text)
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean)
@@ -41,6 +40,16 @@ export function readLabelText(text, db) {
       else if (heads(up, tokens, SENDER)) zone = -1;
       return { raw, up, tokens, zone };
     });
+}
+
+/**
+ * Find district addresses in OCR text. A label carries a lot of other text (sender, depot codes,
+ * names that look like streets), so every hit is scored: how well the street name matches, whether
+ * a house number follows and really exists on that street, whether a district postcode is nearby,
+ * and whether the line stands in the recipient's or in the sender's block.
+ */
+export function readLabelText(text, db) {
+  const lines = labelLines(text);
 
   const best = new Map();
   lines.forEach((line, li) => {
@@ -85,7 +94,7 @@ export function readLabelText(text, db) {
           const key = a.street.id + '|' + (house ? house.num : '');
           const prev = best.get(key);
           if (!prev || score > prev.score) {
-            best.set(key, { street: a.street, num: house ? house.num : null, apt: house ? house.apt : '', entry: house ? house.entry : null, sim, score, pcBad, sender: line.zone === -1 });
+            best.set(key, { street: a.street, num: house ? house.num : null, apt: house ? house.apt : '', entry: house ? house.entry : null, sim, score, pcBad, pc: pcBad ? codes[0] : '', sender: line.zone === -1 });
           }
         }
       }
@@ -148,6 +157,7 @@ export function resolveFields(fields, db) {
     sim: hit.sim,
     score: 100 * hit.sim,
     pcBad,
+    pc: pcBad ? pc[1] + '-' + pc[2] : '',
   };
   if (!cand.num) return { status: 'number', best: cand, options: [cand] };
   if (cand.entry && !pcBad) return { status: 'ok', best: cand, options: [cand] };

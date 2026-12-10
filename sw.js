@@ -4,8 +4,8 @@
 //   fonts, icons    - from the cache at once and refreshed behind the scenes (they are big and change rarely)
 //   libraries       - cached on first use (their URLs carry a version, so they never change)
 //   map tiles       - cached as they are looked at, so the streets around the district stay visible without signal
-// Requests to Claude, the address registry and the routing server are never touched.
-const APP = 'paczki-app-v2';
+// Requests to Claude, the address registry, the address search and the routing server are never touched.
+const APP = 'paczki-app-v3';
 const LIBS = 'paczki-libs-v1';
 const TILES = 'paczki-tiles-v1';
 
@@ -18,6 +18,7 @@ const SHELL = [
   './js/ui.js',
   './js/addressdb.js',
   './js/matcher.js',
+  './js/away.js',
   './js/planner.js',
   './js/geo.js',
   './js/store.js',

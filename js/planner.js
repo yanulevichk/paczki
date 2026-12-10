@@ -1,11 +1,19 @@
 // Picks the parcels that lie closest together and puts their stops in a sensible order.
 import { dist } from './geo.js';
 
+const spotOf = (p) => Number(p.lat).toFixed(5) + ',' + Number(p.lon).toFixed(5);
+
 /**
- * What makes two parcels one stop: the same street and house.
+ * What makes two parcels one stop: the same street and house (and town, for a parcel that goes to another one).
+ * A house that is not of the district may share street and number with one that is, or with a namesake in
+ * another part of the town: its postcode tells it apart, or the spot itself when no postcode is known.
  * A point put on the map by hand without a house number is a stop of its own, wherever else such points lie.
  */
-export const stopKey = (p) => p.s + '|' + p.n + (p.n ? '' : '@' + Number(p.lat).toFixed(5) + ',' + Number(p.lon).toFixed(5));
+export const stopKey = (p) => {
+  const house = p.s + '|' + p.n + (p.c ? '|' + p.c : '');
+  if (!p.n) return house + '@' + spotOf(p);
+  return p.far ? house + '|' + (p.pc || spotOf(p)) : house;
+};
 
 /** Parcels going to the same building form one stop. */
 export function groupStops(parcels) {
@@ -14,13 +22,14 @@ export function groupStops(parcels) {
     const key = stopKey(p);
     let st = map.get(key);
     if (!st) {
-      st = { key, street: p.s, num: p.n, lat: p.lat, lon: p.lon, count: 0, parcels: [], approx: false, out: false };
+      st = { key, street: p.s, num: p.n, city: p.c || '', pc: p.pc || '', lat: p.lat, lon: p.lon, count: 0, parcels: [], approx: false, out: false, far: false };
       map.set(key, st);
     }
     st.parcels.push(p);
     st.count++;
     st.approx = st.approx || !!p.approx;
     st.out = st.out || !!p.out;
+    st.far = st.far || !!p.far; // not of the district at all
   }
   return [...map.values()];
 }

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { AddressDb, parseHouse, editDistance } from '../js/addressdb.js';
 import { readLabelText, decide, resolveFields, findParcelCode } from '../js/matcher.js';
+import { parseAnyAddress, houseReadings, awayGuesses, ownRows, choosePlace, sameStreet, nearStreet, plainStreet, tidyPostcode } from '../js/away.js';
 import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLength } from '../js/planner.js';
 import { dist } from '../js/geo.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
@@ -309,6 +310,168 @@ test('points put on the map by hand without a house number stay separate stops',
   assert.equal(new Set(stops.map((s) => s.key)).size, 3);
   assert.equal(stops[2].key, stopKey(byHand[3]));
   assert.equal(stopKey({ s: 'Sielecka', n: '10', lat: 1, lon: 2 }), 'Sielecka|10');
+});
+
+// ---------- parcels that are not of the district ----------
+
+// what the state registry and OpenStreetMap really answered (December 2026), trimmed to the fields the app keeps
+const row = (city, street, number, code, lat, lon) => ({ city, street, number, code, lat, lon });
+const MARSZALKOWSKA_8 = [
+  row('Warszawa', 'ulica Marszałkowska', '8', '00-590', 52.21499, 21.02107),
+  row('Warszawa', 'ulica Markowska', '8', '03-742', 52.25393, 21.04693),
+  row('Warszawa', 'ulica Mańkowska', '8', '03-289', 52.34722, 21.05046),
+  row('Warszawa', 'ulica Bolkowska', '8', '01-466', 52.24107, 20.91388),
+];
+const JANA_PAWLA_20 = [row('Warszawa', 'ulica Jana Pawła II', '20', '05-077', 52.2184, 21.22225), row('Warszawa', 'Aleja Jana Pawła II', '20', '00-133', 52.23461, 20.99841)];
+const OGRODOWA_5 = [
+  row('Mysiadło', 'Ogrodowa', '5', '05-500', 52.0986, 21.0027),
+  row('Józefosław', 'Ogrodowa', '5', '05-500', 52.1021, 21.0364),
+  row('Piaseczno', 'Ogrodowa', '5', '05-500', 52.0525, 21.0067),
+  row('Konstancin-Jeziorna', 'Ogrodowa', '5', '05-520', 52.095, 21.119),
+];
+const home = (t) => !!t && db.isHomeCity(t);
+const find = (rows, want, postcode = want.postcode || '') => choosePlace(ownRows(rows, { home, ...want, postcode }), postcode);
+
+test('a typed or printed address of any town is split into street, house, flat and town', () => {
+  const p = (text) => parseAnyAddress(text);
+  assert.deepEqual(p('ul. Puławska 100 m. 5'), { street: 'Puławska', houses: [{ num: '100', apt: '5' }], city: '', postcode: '' });
+  assert.deepEqual(p('Puławska 5, Piaseczno'), { street: 'Puławska', houses: [{ num: '5', apt: '' }], city: 'Piaseczno', postcode: '' });
+  assert.equal(p('Puławska 5 Piaseczno').city, 'Piaseczno');
+  assert.equal(p('Warszawska 10 m 3 Konstancin-Jeziorna').city, 'Konstancin-Jeziorna');
+  assert.deepEqual(p('Jana Pawła II 20, 00-133 Warszawa'), { street: 'Jana Pawła II', houses: [{ num: '20', apt: '' }], city: 'Warszawa', postcode: '00-133' });
+  assert.equal(p('Puławska nr 100A').street, 'Puławska');
+  assert.equal(p('Puławska nr 100A').houses[0].num, '100A');
+  assert.equal(p('al. Niepodległości 162').street, 'al. Niepodległości');
+  // a number may belong to the name
+  assert.equal(p('3 Maja 12').street, '3 Maja');
+  assert.equal(p('Aleja 3 Maja 12').street, 'Aleja 3 Maja');
+  assert.equal(p('Aleja 3 Maja 12').houses[0].num, '12');
+  assert.equal(p('11 Listopada 15/17 m 4').houses[0].num, '15/17');
+  // what is not a street with a house
+  for (const text of ['Jan Kowalski', 'Puławska', 'tel. 600 123 456', 'Kontakt: 22 1234', 'B 2 PL 5100', '1203 Zip code: Your GLS Track ID:', '00-738 Warszawa', '']) assert.equal(p(text), null, text);
+});
+
+test('a house number of an unknown street is read every way it can be meant', () => {
+  assert.deepEqual(houseReadings('100'), [{ num: '100', apt: '' }]);
+  assert.deepEqual(houseReadings('100a'), [{ num: '100A', apt: '' }]);
+  assert.deepEqual(houseReadings('100 m 5'), [{ num: '100', apt: '5' }]);
+  // a slash is a flat more often than a part of the building...
+  assert.deepEqual(houseReadings('10/16'), [{ num: '10', apt: '16' }, { num: '10/16', apt: '' }]);
+  // ...unless the flat is named outright
+  assert.deepEqual(houseReadings('10/16 m. 5'), [{ num: '10/16', apt: '5' }, { num: '10', apt: '16' }]);
+  assert.deepEqual(houseReadings('00-738 Warszawa'), []);
+});
+
+test('the same street under different spellings', () => {
+  assert.equal(sameStreet('ulica Puławska', 'PULAWSKA'), 2);
+  assert.equal(sameStreet('Aleja Niepodległości', 'al. Niepodleglosci'), 2);
+  assert.equal(sameStreet('ulica gen. Władysława Andersa', 'Andersa'), 1);
+  assert.equal(sameStreet('Księdza Jerzego Popiełuszki', 'ks. Popiełuszki'), 1);
+  assert.equal(sameStreet('ulica Markowska', 'Marszałkowska'), 0);
+  assert.equal(sameStreet('ulica 1 Maja', '3 Maja'), 0);
+  assert.equal(sameStreet('ulica Polna', 'Wolna'), 0);
+  assert.equal(sameStreet('Aleja Jana Pawła II', 'Władysława II'), 0, 'a numeral is not a name');
+  assert.equal(nearStreet('PUtAWSKA', 'ulica Puławska'), true);
+  assert.equal(nearStreet('Polna', 'Wolna'), true, 'one letter apart: only a postcode can tell');
+  assert.equal(nearStreet('Markowska', 'Marszałkowska'), false);
+  assert.equal(plainStreet('ulica Puławska'), 'Puławska');
+  assert.equal(plainStreet('ul. Legnicka'), 'Legnicka');
+  assert.equal(plainStreet('Aleja 3 Maja'), 'Aleja 3 Maja');
+  assert.equal(plainStreet('Ulrychowska'), 'Ulrychowska');
+  assert.equal(tidyPostcode('02 620'), '02-620');
+  assert.equal(tidyPostcode(''), '');
+});
+
+test('a geocoder answers loosely: only the very address passes', () => {
+  // names that merely resemble the street are dropped
+  const one = find(MARSZALKOWSKA_8, { street: 'Marszalkowska', num: '8', city: 'Warszawa', postcode: '00-590' });
+  assert.equal(one.place.street, 'ulica Marszałkowska');
+  assert.equal(find(MARSZALKOWSKA_8, { street: 'Marszałkowska', num: '8', city: 'Warsaw' }).place.code, '00-590', 'the home town under another spelling');
+  assert.equal(find(MARSZALKOWSKA_8, { street: 'Marszałkowska', num: '8A', city: 'Warszawa' }), null, 'another house');
+  assert.equal(find(MARSZALKOWSKA_8, { street: 'Marszałkowska', num: '8', city: 'Kraków' }), null, 'another town');
+  assert.equal(find(MARSZALKOWSKA_8, { street: 'Nowowiejska', num: '8', city: 'Warszawa' }), null);
+  // a surname alone is the street
+  const andersa = [row('Warszawa', 'ulica gen. Władysława Andersa', '10', '00-201', 52.2504, 20.9991)];
+  assert.equal(find(andersa, { street: 'Andersa', num: '10', city: 'Warszawa', postcode: '00-201' }).place.lat, 52.2504);
+  // a town printed without its Polish letters
+  const zabki = [row('Ząbki', 'Powstańców', '2', '05-091', 52.2781, 21.118)];
+  assert.equal(find(zabki, { street: 'Powstancow', num: '2', city: 'ZABKI' }).place.city, 'Ząbki');
+});
+
+test('streets of one name in one town are told apart by the postcode', () => {
+  const want = { street: 'Jana Pawła II', num: '20', city: 'Warszawa' };
+  assert.equal(find(JANA_PAWLA_20, want, '00-133').place.code, '00-133');
+  assert.equal(find(JANA_PAWLA_20, want, '05-077').place.code, '05-077');
+  assert.equal(find(JANA_PAWLA_20, want, '00-130').place.code, '00-133', 'not the same postcode, but the same part of the town');
+  assert.equal(find(JANA_PAWLA_20, want, '30-001'), null, 'a postcode of another region fits neither');
+  const open = find(JANA_PAWLA_20, want, '');
+  assert.equal(open.place, undefined);
+  assert.equal(open.places.length, 2, 'with no postcode the person has to choose');
+  // several address points of one building are one place
+  const twice = [...JANA_PAWLA_20, row('Warszawa', 'Aleja Jana Pawła II', '20', '00-133', 52.2347, 20.9985)];
+  assert.ok(find(twice, want, '00-133').place);
+});
+
+test('with no town read, the postcode alone vouches for the place', () => {
+  const want = { street: 'Ogrodowa', num: '5', city: '' };
+  assert.equal(find(OGRODOWA_5, want, '05-520').place.city, 'Konstancin-Jeziorna');
+  assert.equal(find(OGRODOWA_5, want, '05-500').places.length, 3, 'three villages share the postcode');
+  assert.equal(find(OGRODOWA_5, { ...want, city: 'Józefosław' }, '05-500').place.city, 'Józefosław');
+  assert.equal(find(OGRODOWA_5, { ...want, city: 'Jozefoslaw' }, '').place.city, 'Józefosław');
+  assert.equal(find(OGRODOWA_5, want, ''), null, 'neither a town nor a postcode: nothing to go by');
+});
+
+test('a street misread by the phone is believed only with the postcode of the label', () => {
+  const rows = [row('Warszawa', 'ulica Puławska', '100', '02-620', 52.19616, 21.02382)];
+  const want = { street: 'PUtAWSKA', num: '100', city: 'WARSZAWA', loose: true };
+  assert.equal(find(rows, want, '02-620').place.code, '02-620');
+  assert.equal(find(rows, want, '02-621'), null);
+  assert.equal(find(rows, { ...want, loose: false }, '02-620'), null, 'what Claude read is not bent to fit');
+  // "Polna" and "Wolna" are one letter apart: the exact name wins over the near one
+  const both = [row('Warszawa', 'ulica Wolna', '5', '04-908', 52.1662, 21.2162), row('Warszawa', 'ulica Polna', '5', '04-908', 52.2152, 21.0187)];
+  assert.equal(find(both, { street: 'Polna', num: '5', city: 'Warszawa', loose: true }, '04-908').place.street, 'ulica Polna');
+});
+
+test('a label of another district: the street is the line at its postcode, never the sender', () => {
+  const guesses = awayGuesses(`B 2 PL 5100
+1203 Zip code: Your GLS Track ID:
+02 - 620 ZFA6XU9Y F
+Sekcja
+504711223344
+Odbiorca Cust-Ref:
+Jan Kowalski
+ul. Puławska 100 m. 5
+02-620 Warszawa
+Kontakt:
+Telefon: 600 123 456
+Nadawca:
+CENTRUM DYSTRYBUCJI PACZEK
+Francuska 1, Cygarka
+PL 96-315 WISKITKI`);
+  assert.deepEqual(guesses, [{ postcode: '02-620', street: 'Puławska', houses: [{ num: '100', apt: '5' }], city: 'Warszawa', zone: 1 }]);
+
+  // street and postcode on one line; a name with a number in it is not a street
+  assert.deepEqual(awayGuesses('Odbiorca\nAnna Nowak\nPolna 5/12, 05-500 Piaseczno tel. 600100200')[0], { postcode: '05-500', street: 'Polna', houses: [{ num: '5', apt: '12' }, { num: '5/12', apt: '' }], city: 'Piaseczno', zone: 1 });
+  assert.deepEqual(awayGuesses('Odbiorca\nJan Kowalski\n05-500 Piaseczno'), []);
+  assert.deepEqual(awayGuesses('Nadawca\nSklep ABC\nPolna 5\n05-500 Piaseczno'), [], 'the sender is nobody to deliver to');
+});
+
+test('a parcel for another town is a stop of its own, and a stranger stays marked', () => {
+  const here = { s: 'Puławska', n: '5', pc: '02-508', lat: 52.19, lon: 21.02, far: true };
+  const there = { s: 'Puławska', n: '5', c: 'Piaseczno', pc: '05-500', lat: 52.07, lon: 21.02, far: true };
+  assert.equal(stopKey(here), 'Puławska|5|02-508');
+  assert.equal(stopKey(there), 'Puławska|5|Piaseczno|05-500');
+  const stops = groupStops([here, there, { ...here, apt: '7' }, { s: 'Sielecka', n: '10', lat: 52.2, lon: 21.04 }]);
+  assert.deepEqual(stops.map((s) => [s.street, s.city, s.pc, s.far, s.count]), [['Puławska', '', '02-508', true, 2], ['Puławska', 'Piaseczno', '05-500', true, 1], ['Sielecka', '', '', false, 1]]);
+
+  // a namesake of a house of the district, in another part of the town, never shares its stop, its note or its entrances
+  const ours = { s: 'Dolna', n: '5', lat: 52.2, lon: 21.03 };
+  const twin = { s: 'Dolna', n: '5', pc: '05-075', lat: 52.25, lon: 21.22, far: true };
+  const twinByHand = { s: 'Dolna', n: '5', lat: 52.25, lon: 21.22, far: true, approx: true };
+  assert.equal(stopKey(ours), 'Dolna|5');
+  assert.equal(stopKey(twin), 'Dolna|5|05-075');
+  assert.equal(stopKey(twinByHand), 'Dolna|5|52.25000,21.22000', 'no postcode: the spot itself');
+  assert.equal(groupStops([ours, twin, twinByHand]).length, 3);
 });
 
 test('which entrance leads to a flat', () => {

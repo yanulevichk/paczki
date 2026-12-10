@@ -60,7 +60,7 @@ Return these fields:
 - building: the building number exactly as printed, including a letter or a range, for example "12A" or "8/10".
 - apartment: the flat or unit number when the label marks it separately (after "m.", "lok." and similar), otherwise an empty string.
 - postcode: for example "00-738", or an empty string.
-- city: as printed, or an empty string.
+- city: the town, spelled the Polish way with its Polish letters even when the label prints it without them ("Ząbki" for "ZABKI", "Warszawa" for "Warsaw"), or an empty string.
 - parcel: the parcel number, digits and letters only. On GLS labels it is the 12-digit number printed between the two square codes. On other labels use the main tracking number. An empty string if it cannot be read.
 
 Polish building numbers can contain a slash themselves ("8/10" may be a single building). When the label prints something like "10/25" with no separate flat marker, put "10/25" into building and leave apartment empty: the app checks it against the real building numbers of the street.
@@ -68,7 +68,7 @@ Polish building numbers can contain a slash themselves ("8/10" may be a single b
 The courier's district is in ${city} and has these streets:
 ${streets.join(', ')}
 
-If the recipient's street is one of them, even abbreviated, printed without the first name or with a small misprint, write it exactly as in this list. If it is a different street, write what the label says.
+If the recipient's street is one of them, even abbreviated, printed without the first name or with a small misprint, write it exactly as in this list. If it is a different street, the parcel belongs to another district: write the street as the label names it, with its Polish letters ("Puławska" for "PULAWSKA"), and fill in the other fields as usual. The app looks that address up and shows the parcel on the map as a stranger.
 
 Use an empty string for anything you cannot read. Never guess a digit: an empty building is better than a wrong one.`;
 }

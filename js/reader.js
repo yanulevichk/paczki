@@ -2,6 +2,7 @@
 // times in different ways until an address of the district comes out for certain.
 import { fold } from './addressdb.js';
 import { readLabelText, decide, findParcelCode } from './matcher.js';
+import { awayGuesses, tidyNum } from './away.js';
 import { localOcr, findLabel } from './ocr.js';
 
 const RANK = { none: 0, number: 1, choose: 2, ok: 3 };
@@ -17,7 +18,10 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 /**
  * Returns the decision of matcher.decide() plus `code`, the parcel number if one was seen.
  * One more outcome is added: status 'outside' with read.postcode, when the label reads well but
- * carries a postcode from another part of the country and no street of the district.
+ * carries a postcode from another part of the country and no street of the district. `guesses` then
+ * lists the lines that stand where the street belongs, the likeliest first (see away.awayGuesses);
+ * the first of them is also spelled out in `read`. `guesses` also comes with a street of the district
+ * that stands under a postcode from elsewhere (best.pcBad).
  * `trace`, when given, collects what every pass read (for tests).
  */
 export async function readOnPhone(canvas, db, trace = null) {
@@ -30,6 +34,7 @@ export async function readOnPhone(canvas, db, trace = null) {
   let best = { status: 'none', options: [] };
   let code = '';
   const codes = new Map(); // postcode -> how many times it was read with the label the right way up
+  const strange = new Map(); // "postcode|street|house" -> a street of another district and how many passes read it so
   const votes = new Map(); // address -> in how many passes it came out on top
   const done = new Set();
   const keyOf = (c) => c.street.id + '|' + (c.num || '');
@@ -47,16 +52,49 @@ export async function readOnPhone(canvas, db, trace = null) {
     if (d.best) votes.set(keyOf(d.best), (votes.get(keyOf(d.best)) || 0) + 1);
     if (RANK[d.status] > RANK[best.status]) best = d;
     if (trace) trace.push({ mode, view: v === whole ? 'whole' : 'cut', scale: v.scale * grow, quarter, skew, box, ms: Math.round(performance.now() - t), status: d.status, text });
-    return { up, way: d.status !== 'none' || UPRIGHT.test(up), label: LABEL.test(up) };
+    return { up, text, way: d.status !== 'none' || UPRIGHT.test(up), label: LABEL.test(up) };
   };
   const note = (r) => {
-    if (r) for (const m of r.up.matchAll(POSTCODE)) codes.set(m[1] + '-' + m[2], (codes.get(m[1] + '-' + m[2]) || 0) + 1);
+    if (!r) return;
+    for (const m of r.up.matchAll(POSTCODE)) codes.set(m[1] + '-' + m[2], (codes.get(m[1] + '-' + m[2]) || 0) + 1);
+    const seen = new Set();
+    for (const g of awayGuesses(r.text)) {
+      const key = [g.postcode, fold(g.street).replace(/[^A-Z0-9]/g, ''), tidyNum(g.houses[0].num)].join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const had = strange.get(key);
+      if (had) had.times++;
+      else strange.set(key, { ...g, times: 1 });
+    }
   };
-  /** A label of another district: read twice with the same strange postcode and no known one. */
+  /**
+   * A label of another district: read twice with the same strange postcode and no known one.
+   * Its street cannot be checked against a list as a street of the district can, so the lines that
+   * may be the street are handed on: under the recipient's heading first, then the ones read most often.
+   */
   const stranger = () => {
     if (best.status !== 'none' || [...codes.keys()].some((c) => db.knowsPostcode(c))) return null;
     const twice = [...codes].filter(([, times]) => times >= 2).sort((a, b) => b[1] - a[1])[0];
-    return twice ? { status: 'outside', options: [], read: { found: true, street: '', building: '', apartment: '', postcode: twice[0], city: '', parcel: code }, code } : null;
+    if (!twice) return null;
+    const guesses = [...strange.values()].filter((g) => g.postcode === twice[0]).sort((a, b) => b.zone - a.zone || b.times - a.times).slice(0, 3);
+    const g = guesses[0];
+    const read = { found: true, street: g ? g.street : '', building: g ? g.houses[0].num : '', apartment: g ? g.houses[0].apt : '', postcode: twice[0], city: g ? g.city : '', parcel: code };
+    return { status: 'outside', options: [], read, guesses, code };
+  };
+  /** The same, once reading on would not help: the street came out the same way twice. */
+  const strangerSure = () => {
+    const s = stranger();
+    return s && s.guesses.length && s.guesses[0].times >= 2 ? s : null;
+  };
+  /**
+   * The answer about a label that is not such a stranger. A street of the district under a postcode from
+   * elsewhere may be a namesake or a look-alike ("Polna" read as "Dolna"): the lines as they were read go along.
+   */
+  const answer = () => {
+    const b = best.best;
+    if (!b || !b.pcBad || !b.pc) return { ...best, code };
+    const guesses = [...strange.values()].filter((g) => g.postcode === b.pc).sort((x, y) => y.zone - x.zone || y.times - x.times).slice(0, 2);
+    return { ...best, code, guesses };
   };
 
   // 1. which way up is the label? As shot first, then on its sides, then upside down.
@@ -80,14 +118,15 @@ export async function readOnPhone(canvas, db, trace = null) {
     }
   }
   if (way === -1 && sawLabel) way = 0; // no heading was recognised, but it is a label and no other way up was better
-  if (way === -1) return { ...best, code };
-  if (stranger()) return stranger();
+  if (way === -1) return answer();
+  if (strangerSure()) return strangerSure();
 
   // 2. the same picture read in other ways until the address is certain
+  let spare = 2; // more passes a stranger is worth, to see its street the same way twice
   for (const [mode, v, grow] of [['sparse', view, 1], ['auto', whole, 1], ['auto', view, 1.4], ['block', view, 1]]) {
     if (settled()) break;
     note(await pass(mode, v, way, grow));
-    if (stranger()) return stranger();
+    if (stranger() && (strangerSure() || --spare <= 0)) return stranger();
   }
-  return { ...best, code };
+  return stranger() || answer();
 }

@@ -202,6 +202,8 @@ main { position: relative; min-height: 0; }
 .job.ask .job-mark, .job.dup .job-mark { background: var(--accent-soft); color: var(--accent-deep); }
 .job.fail .job-mark, .job.foreign .job-mark, .job.leave .job-mark { background: var(--bad-soft); color: var(--bad); }
 .job.take .job-mark { background: var(--ok-fill); color: #ffffff; }
+.job.stranger .job-mark { background: var(--bad-soft); color: var(--bad); }
+.job.stranger .job-note { color: var(--bad); font-weight: 600; }
 .job.reading .job-mark { background: none; border: 3px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .job-title { font-weight: 700; font-size: 20px; line-height: 1.1; overflow-wrap: anywhere; }
@@ -223,6 +225,8 @@ main { position: relative; min-height: 0; }
 :root[data-theme='dark'] .osm-tiles { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9) saturate(0.6); }
 .map-off { padding: 24px; font-size: 20px; }
 .map-search { position: absolute; left: 12px; top: 12px; z-index: 1100; display: inline-flex; align-items: center; gap: 9px; height: 46px; padding: 0 18px 0 14px; border: 0; border-radius: 999px; background: var(--surface); color: var(--ink-2); font-weight: 600; font-size: 17px; box-shadow: var(--shadow-2); }
+.map-far { position: absolute; left: 12px; top: 68px; z-index: 1100; display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 15px 0 12px; border: 0; border-radius: 999px; background: var(--bad-fill); color: #ffffff; font-weight: 700; font-size: 16px; box-shadow: var(--shadow-2); }
+.map-far:active { filter: brightness(0.92); }
 .map-tools { position: absolute; right: 12px; top: 12px; z-index: 1100; display: grid; gap: 10px; }
 .fab { width: 46px; height: 46px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-2); }
 .fab:active { background: var(--surface-2); }
@@ -243,9 +247,14 @@ main { position: relative; min-height: 0; }
 .pin-done { background: var(--ok-fill); color: #ffffff; opacity: 0.92; }
 .pin-done::before, .pin-done::after { display: none; }
 .pin-approx { border-style: dashed; }
+/* a parcel that is not of the district wears red wherever it is shown */
+.pin-stranger { box-shadow: 0 0 0 3px var(--bad-fill), 0 2px 6px rgba(16, 21, 29, 0.35); }
+.pin-stranger::after { margin-top: 2px; border-top-color: var(--bad-fill); }
 /* seen from afar the heap is a scatter of small marks, close up each one is a finger-sized target */
 .far .pin-pool, .far .pin-done { transform: scale(0.58); }
 .far .pin-pick, .far .pin-run:not(.pin-next) { transform: scale(0.74); }
+/* a stranger is rare and lies off the district: it stays easy to find */
+.far .pin-pool.pin-stranger { transform: scale(0.82); }
 .me { width: 100%; height: 100%; border-radius: 50%; background: var(--me); border: 3px solid #ffffff; box-shadow: 0 0 0 2px var(--me), 0 2px 8px rgba(16, 21, 29, 0.35); }
 .found-ring { width: 100%; height: 100%; border: 3px solid var(--accent); border-radius: 50%; background: rgba(255, 106, 0, 0.14); box-shadow: 0 0 0 2px #ffffff, inset 0 0 0 2px #ffffff; animation: ring 1.1s ease-in-out infinite alternate; }
 @keyframes ring { to { transform: scale(1.16); } }
@@ -318,6 +327,8 @@ main { position: relative; min-height: 0; }
 .stop.done .stop-addr { color: var(--ink-3); font-weight: 600; }
 .stop-meta { display: block; margin-top: 3px; color: var(--ink-3); font-size: 15px; line-height: 1.25; }
 .stop-key { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--accent-deep); font-weight: 700; font-size: 15px; line-height: 1.2; overflow-wrap: anywhere; }
+.stop-far { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--bad); font-weight: 700; font-size: 15px; line-height: 1.2; }
+.next .stop-far { margin-top: 6px; color: #ff9d94; font-size: 16px; }
 .stop-act { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .run-sub { margin: 20px 28px 8px; color: var(--ink-3); font-weight: 700; font-size: 16px; }
 .run-foot { padding: 18px 12px 4px; }
