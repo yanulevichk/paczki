@@ -83,7 +83,8 @@ const out = {
   rev: district.rev || 1, // the revision of the outlines: the app asks again for files older than the one it was made for
   generated: new Date().toISOString().slice(0, 10),
   source: '© OpenStreetMap contributors, ODbL',
-  zones: zones.map((z) => ({ id: z.id, route: z.route, polygon: z.polygon })),
+  zones: zones.map((z) => ({ id: z.id, route: z.route, mark: z.mark || '', name: z.name || '', polygon: z.polygon })),
+  ...(district.depot ? { depot: district.depot } : {}),
   polygon: zones[0].polygon, // for the builds of the app that knew one district only
   streets: [...streets.values()]
     .map((s) => ({

@@ -109,6 +109,8 @@ export class AddressDb {
     // The districts the base knows: [{ id, route, polygon }], route being the number printed on the labels.
     // A base made before there were two districts holds a single outline, the one of 1240.
     this.zones = Array.isArray(data.zones) && data.zones.length ? data.zones : [{ id: '1240', route: '1001', polygon: data.polygon }];
+    // the depot every run starts from: { name, lat, lon } | null
+    this.depot = data.depot && Number.isFinite(data.depot.lat) && Number.isFinite(data.depot.lon) ? data.depot : null;
     this.postcodes = new Set();
     this.streets = data.streets.map((s, id) => {
       const nums = new Map();
@@ -180,6 +182,23 @@ export class AddressDb {
   /** Metres from a point to the nearest outline of any district the base knows. */
   distToZones(lat, lon) {
     return Math.min(...this.zones.map((z) => distToPolygon([lat, lon], z.polygon)));
+  }
+
+  /** What is written on a parcel of a district when the heap is sorted ("1"), its id when nothing is set. */
+  markOf(id) {
+    const z = this.zones.find((x) => x.id === id);
+    return z ? z.mark || z.id : '';
+  }
+
+  /** "Иван", "район 3": the district in words. */
+  nameOf(id) {
+    const z = this.zones.find((x) => x.id === id);
+    return z ? z.name || 'район ' + (z.mark || z.id) : '';
+  }
+
+  /** The courier has entered as the one who sorts the heap: every district of the base is theirs. */
+  get sorting() {
+    return this.zones.length > 2 && this.home.length === this.zones.length;
   }
 
   /** The route number printed on the labels of a district, '' when the district is not known. */

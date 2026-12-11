@@ -165,7 +165,7 @@ const WAYS = [[1, 'LocalAverage'], [1, 'GlobalHistogram'], [1.5, 'GlobalHistogra
 /**
  * The codes of the label on a picture: see labelCodes(). The picture is looked at in up to four ways until
  * both codes are found; `quick` looks once (the live camera asks several times a second and takes turns
- * between the two cheap ways with `turn`).
+ * between all the ways with `turn`: a small code is caught by an enlarged look a moment later).
  * Throws when the reader itself could not be loaded: it is downloaded on its first use.
  */
 export async function scanCodes(canvas, { quick = false, turn = 0 } = {}) {
@@ -173,7 +173,7 @@ export async function scanCodes(canvas, { quick = false, turn = 0 } = {}) {
   const centre = { x: canvas.width / 2, y: canvas.height / 2 };
   const found = [];
   let best = null;
-  for (const [scale, binarizer] of quick ? [WAYS[turn % 2]] : WAYS) {
+  for (const [scale, binarizer] of quick ? [WAYS[turn % WAYS.length]] : WAYS) {
     for (const c of await look(read, canvas, scale, binarizer)) if (!found.some((f) => f.text === c.text)) found.push(c);
     best = labelCodes(found, centre);
     if (best && best.sig && best.routed) break;

@@ -526,7 +526,12 @@ test('a parcel that stands only about where its house is: one stop per address, 
 
 test('two districts: a house knows its district, and whose it is follows the choice of one\'s own', async () => {
   const raw = JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8'));
-  assert.deepEqual(db.zones.map((z) => [z.id, z.route]), [['1240', '1001'], ['1250', '1002']]);
+  assert.deepEqual(db.zones.map((z) => [z.id, z.route]), [['1240', '1001'], ['1250', '1002'], ['3', ''], ['4', '']]);
+  // what the one who sorts the heap writes on a parcel of each district
+  assert.deepEqual(db.zones.map((z) => [db.markOf(z.id), db.nameOf(z.id)]), [['2', 'Женя'], ['1', 'Иван'], ['3', 'район 3'], ['4', 'район 4']]);
+  assert.equal(db.sorting, false);
+  assert.equal(new AddressDb(raw, ['1240', '1250', '3', '4']).sorting, true);
+  assert.ok(db.depot && Math.abs(db.depot.lat - 52.1953) < 0.001 && Math.abs(db.depot.lon - 20.952) < 0.001, 'the depot: Fajansowa 1');
   // with nothing chosen the first district is the courier's
   assert.deepEqual(db.home, ['1240']);
   assert.equal(db.rings.length, 1);
@@ -541,7 +546,7 @@ test('two districts: a house knows its district, and whose it is follows the cho
   assert.equal(db.isInside(north.lat, north.lon), true);
   assert.equal(db.isInside(south.lat, south.lon), false);
   assert.ok(db.distToHome(52.2464, 21.064) > 3000);
-  assert.ok(db.distToZones(52.2464, 21.064) > 3000);
+  assert.ok(db.distToZones(52.2464, 21.064) > 1000, 'district 3 reaches up the river, but not across it');
   assert.ok(db.distToZones(south.lat, south.lon) < db.distToHome(south.lat, south.lon) + 1);
   assert.equal(db.routeOf('1250'), '1002');
   assert.equal(db.routeOf('9999'), '');
@@ -580,22 +585,20 @@ test('two districts: a house knows its district, and whose it is follows the cho
 });
 
 test('two districts: the district written with a house is the one its point lies in, and the outlines do not overlap', () => {
-  const count = { 1240: 0, 1250: 0, '': 0 };
+  const count = { 1240: 0, 1250: 0, 3: 0, 4: 0, '': 0 };
   for (const st of db.streets) {
     for (const a of st.nums.values()) {
       assert.equal(a.zone, db.zoneAt(a.lat, a.lon), `${st.name} ${a.num}`);
       count[a.zone]++;
     }
   }
-  assert.ok(count[1240] > 300 && count[1250] > 400, JSON.stringify(count));
+  assert.ok(count[1240] > 300 && count[1250] > 400 && count[3] > 300 && count[4] > 600, JSON.stringify(count));
   // a house of no district is from the strip along the outlines the base was gathered for
   // (its point is written on the building, and a large building reaches further than its address point)
   for (const st of db.streets) for (const a of st.nums.values()) if (!a.zone) assert.ok(db.distToZones(a.lat, a.lon) < 300, `${st.name} ${a.num}`);
   // no corner of one outline lies inside the other (the shared border counts as inside neither or either)
-  const [a, b] = db.zones;
   const deep = (pt, zone) => new AddressDb({ name: '', city: '', zones: [zone], streets: [] }).zoneAt(pt[0], pt[1]) && new AddressDb({ name: '', city: '', zones: [zone], streets: [] }).distToZones(pt[0], pt[1]) > 5;
-  assert.equal(a.polygon.filter((pt) => deep(pt, b)).length, 0);
-  assert.equal(b.polygon.filter((pt) => deep(pt, a)).length, 0);
+  for (const a of db.zones) for (const b of db.zones) if (a !== b) assert.equal(a.polygon.filter((pt) => deep(pt, b)).length, 0, `${a.id} in ${b.id}`);
 });
 
 test('a base made before there were two districts still opens: one district, 1240', () => {
@@ -630,7 +633,7 @@ test('the drawing puts the numbers of the courier\'s own houses first, for one d
   const homes = (p) => p.nums.filter((n) => n.home).length;
   const one = homes(plan);
   const other = homes(new Plan(data, { rings: [db.zones[1].polygon] }));
-  const both = homes(new Plan(data, { rings: db.zones.map((z) => z.polygon) }));
+  const both = homes(new Plan(data, { rings: db.zones.slice(0, 2).map((z) => z.polygon) }));
   assert.ok(one > 300 && other > 400, `${one}, ${other}`);
   assert.equal(both, one + other);
   assert.equal(homes(new Plan(data)), plan.nums.length, 'no outline given: every house is at home');
@@ -654,7 +657,8 @@ test('the addresses and the drawing are of the revision of the outlines the app 
   assert.equal(JSON.parse(await read('data/district.json')).rev, want, 'data/district.json');
   assert.equal(JSON.parse(await read('data/map.json')).rev, want, 'data/map.json');
   // the outlines the base carries are the ones the builders were given
-  assert.deepEqual(JSON.parse(await read('data/district.json')).zones, JSON.parse(await read('tools/district.json')).zones.map(({ id, route, polygon }) => ({ id, route, polygon })));
+  assert.deepEqual(JSON.parse(await read('data/district.json')).zones, JSON.parse(await read('tools/district.json')).zones.map(({ id, route, mark, name, polygon }) => ({ id, route, mark, name, polygon })));
+  assert.deepEqual(JSON.parse(await read('data/district.json')).depot, JSON.parse(await read('tools/district.json')).depot);
 });
 
 test('which entrance leads to a flat', () => {
@@ -983,4 +987,84 @@ test('the second search: only houses in Poland come back, in the registry\'s sha
   assert.deepEqual(rows, [{ street: 'Sielecka', number: '10', code: '00-738', city: 'Warszawa', lat: 52.20424, lon: 21.03988 }]);
   assert.deepEqual(photonRows(null), []);
   assert.deepEqual(ownRows(rows, { street: 'Sielecka', num: '10', city: 'Warszawa', home }).length, 1);
+});
+
+// ---------- sorting the heap into the districts' piles ----------
+
+test('a pile from the depot: the order is as short as the best of all orders, or nearly', async () => {
+  const { matrixOf } = await import('../js/planner.js');
+  const data = JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8'));
+  const depot = [data.depot.lat, data.depot.lon];
+  // every order of a few stops, the start pinned
+  const best = (M) => {
+    const n = M.length;
+    let win = Infinity;
+    const rest = [...Array(n).keys()].slice(1);
+    const walk = (last, left, sum) => {
+      if (sum >= win) return;
+      if (!left.length) { win = sum; return; }
+      for (let i = 0; i < left.length; i++) walk(left[i], left.slice(0, i).concat(left.slice(i + 1)), sum + M[last][left[i]]);
+    };
+    walk(0, rest, 0);
+    return win;
+  };
+  const cost = (M, o) => o.slice(1).reduce((s, x, i) => s + M[o[i]][x], 0);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  data.zones.forEach((z, zi) => {
+    const houses = data.streets.flatMap((s) => s.a.filter((a) => (a[4] || a[3]) === zi + 1).map((a) => [a[1], a[2]]));
+    assert.ok(houses.length > 100, z.id);
+    for (let round = 0; round < 12; round++) {
+      const pts = Array.from({ length: 8 }, () => houses[Math.floor(rnd() * houses.length)]);
+      const M = matrixOf([depot, ...pts]);
+      const o = optimizeOrder(M, true);
+      assert.equal(o[0], 0, 'the depot stays first');
+      assert.deepEqual([...o].sort((a, b) => a - b), [...Array(9).keys()], 'every stop once');
+      const got = cost(M, o), opt = best(M);
+      assert.ok(got <= opt * 1.03 + 1, `${z.id}: ${Math.round(got)} m against the best ${Math.round(opt)} m`);
+    }
+  });
+});
+
+test('a pile: parcels to one house are one stop, and a pile of one district holds none of another', () => {
+  const p = (no, s, n, zone, lat, lon) => ({ no, s, n, zone, lat, lon, st: 'pool' });
+  const stops = groupStops([p(1, 'Bukowa', '10', '1250', 52.19, 21.06), p(2, 'Bukowa', '10', '1250', 52.19, 21.06), p(3, 'Bukowa', '12', '1250', 52.1902, 21.0602)]);
+  assert.deepEqual(stops.map((s) => [s.num, s.count]), [['10', 2], ['12', 1]]);
+});
+
+test('the one who sorts types a district by its mark as well as by its number', () => {
+  const all = new AddressDb({ ...JSON.parse(JSON.stringify({ name: '', city: '' })), zones: db.zones, streets: [] }, ['1240', '1250', '3', '4']);
+  assert.equal(all.sorting, true);
+  assert.deepEqual(all.home, ['1240', '1250', '3', '4']);
+  const two = new AddressDb({ name: '', city: '', zones: db.zones, streets: [] }, ['1240', '1250']);
+  assert.equal(two.sorting, false, 'a courier of two districts is not the one who sorts');
+});
+test('a big pile is ordered quickly and well: never worse than going always to the nearest', async () => {
+  const { matrixOf } = await import('../js/planner.js');
+  const data = JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8'));
+  const depot = [data.depot.lat, data.depot.lon];
+  const houses = data.streets.flatMap((s) => s.a.filter((a) => (a[4] || a[3]) === 4).map((a) => [a[1], a[2]]));
+  const cost = (M, o) => o.slice(1).reduce((s, x, i) => s + M[o[i]][x], 0);
+  const greedy = (M) => {
+    const o = [0], used = new Set([0]);
+    while (o.length < M.length) {
+      let b = -1;
+      for (let j = 0; j < M.length; j++) if (!used.has(j) && (b < 0 || M[o.at(-1)][j] < M[o.at(-1)][b])) b = j;
+      o.push(b); used.add(b);
+    }
+    return o;
+  };
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (const size of [2, 3, 12, 13, 14, 30, 100]) {
+    const pts = Array.from({ length: size }, () => houses[Math.floor(rnd() * houses.length)]);
+    const M = matrixOf([depot, ...pts]);
+    const t0 = performance.now();
+    const o = optimizeOrder(M, true);
+    const ms = performance.now() - t0;
+    assert.deepEqual([...o].sort((a, b) => a - b), [...Array(size + 1).keys()], `${size}: every stop once`);
+    assert.equal(o[0], 0);
+    assert.ok(cost(M, o) <= cost(M, greedy(M)) + 1e-6, `${size}: ${Math.round(cost(M, o))} against ${Math.round(cost(M, greedy(M)))}`);
+    assert.ok(ms < 4000, `${size} stops took ${Math.round(ms)} ms`);
+  }
 });

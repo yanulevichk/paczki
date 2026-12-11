@@ -67,11 +67,32 @@ export function optimizeOrder(M, fixedFirst = false) {
     }
     return o;
   };
+  // few stops: every order is weighed and the very best is taken
+  if (fixedFirst && n <= 13) return exactFrom0(M);
   const improve = (o) => {
     const lo = fixedFirst ? 1 : 0;
     let best = cost(o);
     for (let pass = 0, improved = true; improved && pass < 40; pass++) {
       improved = false;
+      // a run of two or three stops moved elsewhere whole, either way round
+      for (let len = 2; len <= 3; len++) {
+        for (let i = lo; i + len <= n; i++) {
+          const seg = o.slice(i, i + len);
+          const rest = o.slice(0, i).concat(o.slice(i + len));
+          for (let j = lo; j <= rest.length; j++) {
+            if (j === i) continue;
+            for (const s of [seg, [...seg].reverse()]) {
+              const cand = rest.slice(0, j).concat(s, rest.slice(j));
+              const c = cost(cand);
+              if (c < best - 1e-9) { o = cand; best = c; improved = true; break; }
+            }
+            if (improved) break;
+          }
+          if (improved) break;
+        }
+        if (improved) break;
+      }
+      if (improved) continue;
       for (let i = lo; i < n - 1; i++) {
         for (let j = i + 1; j < n; j++) {
           const cand = o.slice(0, i).concat(o.slice(i, j + 1).reverse(), o.slice(j + 1));
@@ -93,7 +114,20 @@ export function optimizeOrder(M, fixedFirst = false) {
     return { o, best };
   };
 
-  if (fixedFirst) return improve(nearestFirst(0)).o;
+  if (fixedFirst) {
+    // from the start, the way may go first to any of the nearest few stops: each is tried, the shortest kept
+    const nearestFirstVia = (second) => {
+      const o = nearestFirst(second).filter((x) => x !== 0);
+      return [0, ...o];
+    };
+    const seconds = [...Array(n).keys()].slice(1).sort((a, b) => M[0][a] - M[0][b]).slice(0, n <= 60 ? 6 : 1);
+    let win = improve(nearestFirst(0));
+    for (const s of seconds) {
+      const r = improve(nearestFirstVia(s));
+      if (r.best < win.best - 1e-9) win = r;
+    }
+    return win.o;
+  }
   // free start: a good open path begins at an outlying stop, so try the most remote few
   const remote = [...Array(n).keys()]
     .map((i) => ({ i, far: M[i].reduce((s, v) => s + v, 0) }))
@@ -106,6 +140,38 @@ export function optimizeOrder(M, fixedFirst = false) {
     if (!win || r.best < win.best) win = r;
   }
   return win.o;
+}
+
+/** The shortest open path from stop 0 through all the others, found by weighing every order (Held–Karp). */
+function exactFrom0(M) {
+  const n = M.length;
+  const k = n - 1; // stops besides the start
+  const full = (1 << k) - 1;
+  const cost = new Float64Array((full + 1) * k).fill(Infinity);
+  const from = new Int8Array((full + 1) * k).fill(-1);
+  for (let j = 0; j < k; j++) cost[(1 << j) * k + j] = M[0][j + 1];
+  for (let mask = 1; mask <= full; mask++) {
+    for (let j = 0; j < k; j++) {
+      const here = cost[mask * k + j];
+      if (!(mask & (1 << j)) || here === Infinity) continue;
+      for (let t = 0; t < k; t++) {
+        if (mask & (1 << t)) continue;
+        const next = mask | (1 << t);
+        const c = here + M[j + 1][t + 1];
+        if (c < cost[next * k + t]) { cost[next * k + t] = c; from[next * k + t] = j; }
+      }
+    }
+  }
+  let end = 0;
+  for (let j = 1; j < k; j++) if (cost[full * k + j] < cost[full * k + end]) end = j;
+  const back = [];
+  for (let mask = full, j = end; j >= 0; ) {
+    back.push(j + 1);
+    const p = from[mask * k + j];
+    mask &= ~(1 << j);
+    j = p;
+  }
+  return [0, ...back.reverse()];
 }
 
 export function pathLength(points) {

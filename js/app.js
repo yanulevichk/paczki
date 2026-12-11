@@ -17,11 +17,11 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 10;
+const VERSION = 11;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
-const DATA = 2;
+const DATA = 3;
 
 const $ = (id) => document.getElementById(id);
 // a number never parts from its word at a line break: "550 м", "5 пачек"
@@ -148,6 +148,8 @@ const sideOf = (p) => (!p.out ? 'home' : !p.far ? 'edge' : p.zone ? 'mate' : 'aw
 /** The same in words, as the emblem says it. With two districts of one's own, the emblem names the district. */
 function sideText(p) {
   const side = sideOf(p);
+  // the one who sorts the heap wants to know whose pile it goes to
+  if (db.sorting) return p.zone ? zoneTitle(p.zone) : 'Ни в один район';
   if (side === 'home') return db.home.length > 1 && p.zone ? `Район ${p.zone}` : 'Твой район';
   if (side === 'edge') return 'У границы района';
   return side === 'mate' ? `Не твой: район ${p.zone}` : 'Не твой район';
@@ -155,7 +157,16 @@ function sideText(p) {
 /** The colour of the emblem: a parcel of the other district is as little the courier's as one from across the town. */
 const sideTone = (p) => ({ home: 'home', edge: 'edge', mate: 'away', away: 'away' })[sideOf(p)];
 /** "Районы 1240 и 1250", "Район 1240": the courier's own. */
-const homeText = () => (db.home.length > 1 ? 'Районы ' : 'Район ') + db.home.join(' и ');
+const homeText = () => {
+  if (db.sorting) return 'Сортирую все районы';
+  const one = db.home.length === 1 && db.zones.find((z) => z.id === db.home[0]);
+  return (db.home.length > 1 ? 'Районы ' : 'Район ') + db.home.join(' и ') + (one && one.name ? ' · ' + one.name : '');
+};
+/** "Иван", "Район 3": whose pile a parcel goes to, as the one who sorts says it. */
+const zoneTitle = (id) => {
+  const name = db.nameOf(id);
+  return name.charAt(0).toUpperCase() + name.slice(1);
+};
 // A house that nobody found: the parcel stands about where it is (p.rough says by what), so that it is on the map at all.
 const ROUGH = {
   near: 'метка примерная: у соседнего дома',
@@ -414,13 +425,18 @@ function stopCamera() {
 }
 
 /** The part of the camera picture that is actually visible in the finder, scaled down for reading. */
-function grabFrame(side = MAX_SIDE) {
+/**
+ * The part of the camera picture that is actually visible in the finder, scaled down to `side` at most.
+ * `crop` keeps only that share of it around the middle. The square codes are read off the picture in the
+ * camera's own sharpness: scaled down, a code of two centimetres is a grey smudge.
+ */
+function grabFrame(side = MAX_SIDE, crop = 1) {
   const v = $('video');
   const vw = v.videoWidth, vh = v.videoHeight;
   if (!vw || !vh) return null;
   const box = v.getBoundingClientRect();
   const scale = Math.max(box.width / vw, box.height / vh) || 1;
-  const sw = Math.min(vw, box.width / scale), sh = Math.min(vh, box.height / scale);
+  const sw = Math.min(vw, box.width / scale) * crop, sh = Math.min(vh, box.height / scale) * crop;
   const k = Math.min(1, side / Math.max(sw, sh));
   const c = document.createElement('canvas');
   c.width = Math.round(sw * k);
@@ -428,21 +444,34 @@ function grabFrame(side = MAX_SIDE) {
   c.getContext('2d').drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, c.width, c.height);
   return c;
 }
+const SHARP_SIDE = 2600; // the codes are looked for in a picture this big at most
 
-async function fileToCanvas(file) {
+/** A photo as a canvas for reading its text; with `sharp`, also a bigger one to look for its square codes in: [canvas, sharp]. */
+async function fileToCanvas(file, sharp = false) {
   let bmp;
   try {
     bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   } catch {
     bmp = await createImageBitmap(file);
   }
-  const k = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * k);
-  c.height = Math.round(bmp.height * k);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const draw = (side) => {
+    const k = Math.min(1, side / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k);
+    c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return c;
+  };
+  const c = draw(MAX_SIDE);
+  const big = sharp && Math.max(bmp.width, bmp.height) > MAX_SIDE * 1.2 ? draw(SHARP_SIDE) : null;
   if (bmp.close) bmp.close();
-  return c;
+  return sharp ? [c, big] : c;
+}
+
+/** A photo from the phone's gallery or camera app goes to the queue with its sharp copy for the codes. */
+async function enqueueFile(file) {
+  const [canvas, sharp] = await fileToCanvas(file, true);
+  enqueue(canvas, { sharp });
 }
 
 function thumbOf(canvas) {
@@ -469,7 +498,7 @@ function shoot() {
   taken = glance(canvas);
   blink();
   signal('shot');
-  enqueue(canvas);
+  enqueue(canvas, { sharp: grabFrame(SHARP_SIDE) });
 }
 
 /** The finder blinks: a label has been taken. */
@@ -484,9 +513,11 @@ function blink() {
 
 // While the finder is open its picture is searched for the codes of a label a few times a second. A label
 // held in view for a moment is taken without a press of the button: the hands stay on the parcel.
-const LIVE_SIDE = 1280;
-const DWELL = 350; // ms a label has to stay in sight: a sweep of the camera across a heap is shorter
-const ROUTE_WAIT = 900; // ms its routing code is waited for: that code tells the parcels of one consignment apart
+// The middle of the finder in the camera's own sharpness: a label is held there, and a smaller picture is read faster.
+const LIVE_SIDE = 1800;
+const LIVE_CROP = 0.8;
+const DWELL = 250; // ms a label with only one code found has to stay in sight: a sweep of the camera across a heap is shorter
+const ROUTE_WAIT = 700; // ms its routing code is waited for: that code tells the parcels of one consignment apart
 const GONE = 3000; // ms out of sight after which a label counts as shown anew
 let liveTimer = 0;
 let liveRun = 0;
@@ -520,7 +551,7 @@ async function liveTick(run) {
 }
 
 async function liveLook() {
-  const frame = grabFrame(LIVE_SIDE);
+  const frame = grabFrame(LIVE_SIDE, LIVE_CROP);
   if (!frame) return;
   let codes;
   try {
@@ -539,18 +570,20 @@ async function liveLook() {
   const same = sight && sight.sig === codes.sig && (!sight.track || !codes.track || sight.track === codes.track);
   if (!same) {
     sight = { sig: codes.sig, track: codes.track, since: now, at: now, shot: false, codes };
-    return;
+    // both codes of the label at the first look: it is held in front of the camera, take it at once
+    if (!codes.routed) return;
+  } else {
+    const gap = now - sight.at;
+    sight.at = now;
+    sight.codes = mergeCodes(codes, sight.codes);
+    sight.track = sight.codes.track;
+    if (sight.shot) return; // taken already: it counts anew once it has been out of sight
+    if (gap > 1500) {
+      sight.since = now; // it was away for a moment: the look starts over
+      return;
+    }
+    if (!sight.codes.routed && now - sight.since < Math.max(DWELL, ROUTE_WAIT)) return;
   }
-  const gap = now - sight.at;
-  sight.at = now;
-  sight.codes = mergeCodes(codes, sight.codes);
-  sight.track = sight.codes.track;
-  if (sight.shot) return; // taken already: it counts anew once it has been out of sight
-  if (gap > 1500) {
-    sight.since = now; // it was away for a moment: the look starts over
-    return;
-  }
-  if (now - sight.since < DWELL || (!sight.codes.routed && now - sight.since < ROUTE_WAIT)) return;
   const canvas = grabFrame();
   if (!canvas || !liveWanted()) return;
   sight.shot = true;
@@ -563,7 +596,7 @@ async function liveLook() {
 // A label whose code is covered or torn is caught by its text. The picture has to hold still for a moment
 // and to be another one than the last that was taken. Such a shot is read by the phone alone and makes no
 // noise: when no address comes out of it, nothing is said and nothing is left in the list.
-const HOLD = 1200; // ms the picture has to hold still
+const HOLD = 700; // ms the picture has to hold still
 let still = null; // { look, since }: the picture as it has been holding
 let taken = null; // the picture that was taken last, by whatever way
 
@@ -608,7 +641,7 @@ function liveText(frame, now) {
   const canvas = grabFrame();
   if (!canvas || !liveWanted()) return;
   taken = look;
-  enqueue(canvas, { quiet: true });
+  enqueue(canvas, { quiet: true, sharp: grabFrame(SHARP_SIDE) });
 }
 
 async function toggleTorch() {
@@ -669,14 +702,14 @@ function aiFine() {
  * `quiet`: the camera took the picture by its text alone, see liveText(): it joins the list only when an
  * address of the base comes out of it, and Claude is never asked about it.
  */
-function enqueue(canvas, { seen = null, quiet = false } = {}) {
+function enqueue(canvas, { seen = null, quiet = false, sharp = null } = {}) {
   const job = { id: ++jobSeq, state: 'reading', title: 'Читаю этикетку', note: '', why: '', thumb: thumbOf(canvas), mode: state.run ? scanMode : 'add', guess: '', options: [], read: null, code: '', sig: '', quiet };
   if (!quiet) {
     jobs.unshift(job);
     trimJobs();
     renderFeed();
   }
-  queue.push({ job, canvas, seen });
+  queue.push({ job, canvas, seen, sharp });
   pump();
 }
 
@@ -730,9 +763,9 @@ function trimJobs() {
 
 function pump() {
   while (busy < 3 && queue.length) {
-    const { job, canvas, seen } = queue.shift();
+    const { job, canvas, seen, sharp } = queue.shift();
     busy++;
-    readLabel(job, canvas, seen)
+    readLabel(job, canvas, seen, sharp)
       .catch((e) => failed(job, e && e.kind === 'network' ? e.message : 'Сними ещё раз или впиши адрес руками'))
       .finally(() => {
         busy--;
@@ -751,9 +784,13 @@ const phoneSure = (res) => res.status === 'ok' || (res.status === 'outside' && !
  *   2. the text on the photo, by the phone;
  *   3. Claude, when there is a key. With "auto" only when the phone is not sure; with "ai" in place of the phone.
  */
-async function readLabel(job, canvas, seen = null) {
+async function readLabel(job, canvas, seen = null, sharp = null) {
   let codes = seen;
-  if (!codes || !codes.sig || !codes.routed) codes = mergeCodes(seen, await scanCodes(canvas).catch(() => null));
+  if (!codes || !codes.sig || !codes.routed) {
+    codes = mergeCodes(seen, await scanCodes(sharp || canvas).catch(() => null));
+    // the sharp copy is big; the smaller one now and then reads what the big one missed
+    if (sharp && (!codes || !codes.sig)) codes = mergeCodes(codes, await scanCodes(canvas).catch(() => null));
+  }
   if (codes) {
     job.code = codes.track;
     job.sig = codes.sig;
@@ -1173,6 +1210,12 @@ function finish(job, p, note = '') {
   if (!job.rough && !job.check) job.thumb = '';
   // a stranger is worth a look at the screen even though it went onto the map by itself
   signal(p.far ? 'ask' : 'ok');
+  if (db.sorting) {
+    // in large, what to write on the parcel and which pile it goes to
+    const pile = p.zone ? state.parcels.filter((x) => x.zone === p.zone && x.st !== 'done').length : 0;
+    showStamp(p.zone ? 'sort z' + db.markOf(p.zone) : 'sort away', sideText(p), label(p) + (pile ? ` · в куче ${pile}` : ''), { icon: 'map', go: () => showParcel(p) }, p.zone ? db.markOf(p.zone) : '✕');
+    return;
+  }
   showStamp(sideTone(p), sideText(p), label(p), { icon: 'map', go: () => showParcel(p) }, p.no);
 }
 
@@ -1356,7 +1399,7 @@ function renderScan() {
 function renderFeed() {
   const feed = $('feed');
   feed.dataset.empty = state.settings.shoot !== false
-    ? 'Наведи камеру на этикетку и подержи секунду: сниму сам и скажу, твоя пачка или нет. Быстрее всего по квадратному коду; если он заклеен, прочитаю адрес по тексту. Не поймал: нажми кнопку.'
+    ? (db.sorting ? 'Наведи камеру на этикетку, чтобы она заняла полэкрана: сниму сам и крупно напишу номер кучи. ' : 'Наведи камеру на этикетку, чтобы она заняла полэкрана: сниму сам и скажу, твоя пачка или нет. ') + 'Быстрее всего по квадратному коду; если он заклеен, прочитаю адрес по тексту, когда кадр замрёт. Не поймал: нажми кнопку.'
     : 'Наведи камеру на этикетку так, чтобы адрес и квадратный код попали в кадр, и нажми кнопку.';
   fill(feed, ...jobs.slice(0, 14).map(jobRow));
 }
@@ -1379,7 +1422,9 @@ function jobRow(job) {
   return h(
     'div',
     { class: 'job ' + job.state + (job.state === 'ok' && job.far ? ' stranger' : '') },
-    p ? h('button', { class: 'job-pin ' + side, type: 'button', 'aria-label': `Пачка ${p.no}: ${whose}. Показать на карте`, onclick: toMap }, String(p.no)) : h('div', { class: 'job-mark' }, mark ? icon(mark, 22) : null),
+    p && db.sorting
+      ? h('button', { class: 'job-pin sort ' + (p.zone ? 'z' + db.markOf(p.zone) : 'away'), type: 'button', 'aria-label': `Пачка ${p.no}: ${whose}. Показать на карте`, onclick: toMap }, p.zone ? db.markOf(p.zone) : '✕')
+      : p ? h('button', { class: 'job-pin ' + side, type: 'button', 'aria-label': `Пачка ${p.no}: ${whose}. Показать на карте`, onclick: toMap }, String(p.no)) : h('div', { class: 'job-mark' }, mark ? icon(mark, 22) : null),
     h(
       'div',
       { class: 'job-text' + (p ? ' tap' : ''), onclick: toMap },
@@ -2292,6 +2337,119 @@ function hop(straight, seconds) {
   return walk <= drive ? { walk: true, cost: walk, meters } : { walk: false, cost: drive, meters };
 }
 
+// ---------- the heap sorted into piles: the order of each district from the depot ----------
+
+/** The parcels of one district's pile, the ones not delivered yet. */
+const pileOf = (id) => state.parcels.filter((p) => p.st !== 'done' && (p.zone || '') === id);
+
+/**
+ * The stops of one district's pile in the order of driving: from the depot, the first address being the one
+ * that makes the whole way shortest, then neighbour by neighbour. By the roads when they answer, else straight.
+ * → { stops, road, meters }
+ */
+async function pileOrder(id) {
+  const stops = groupStops(pileOf(id).filter((p) => Number.isFinite(p.lat)));
+  const start = db.depot ? [db.depot.lat, db.depot.lon] : null;
+  const pts = stops.map((s) => [s.lat, s.lon]);
+  const all = start ? [start, ...pts] : pts;
+  const solve = (M) => (start ? optimizeOrder(M, true).slice(1).map((i) => i - 1) : optimizeOrder(M, false));
+  let order = solve(matrixOf(all)), road = false;
+  if (state.settings.roads && stops.length > 1 && all.length <= 99 && navigator.onLine !== false) {
+    try {
+      const drive = await roadMatrix(all);
+      order = solve(drive.map((row, i) => row.map((seconds, j) => (i === j ? 0 : hop(dist(all[i], all[j]), seconds).cost))));
+      road = true;
+    } catch {}
+  }
+  const ordered = order.map((i) => stops[i]);
+  return { stops: ordered, road, meters: pathLength((start ? [start] : []).concat(ordered.map((s) => [s.lat, s.lon]))) };
+}
+
+const piles = new Map(); // district id → its order, as last worked out
+/** The districts in the order of their marks: 1, 2, 3, 4. */
+const pileIds = () => db.zones.map((z) => z.id).sort((a, b) => db.markOf(a).localeCompare(db.markOf(b), undefined, { numeric: true }));
+
+/** "Разобрал пачки": for every district, which parcel goes to the front of the van and which to the door. */
+function openPiles(id = '') {
+  const ids = pileIds().filter((z) => pileOf(z).length);
+  const strays = pileOf('');
+  if (!ids.length) {
+    toast('В куче нет пачек ни одного района', 'bad');
+    return;
+  }
+  const cur = ids.includes(id) ? id : ids[0];
+  const body = h('div', { class: 'piles' });
+  const pick = h('div', { class: 'pile-tabs', role: 'group', 'aria-label': 'Район' }, ...ids.map((z) => h('button', { type: 'button', class: 'pile-tab z' + db.markOf(z), 'aria-pressed': String(z === cur), onclick: () => openPiles(z) }, h('b', null, db.markOf(z)), h('span', null, zoneTitle(z) + ' · ' + pileOf(z).length))));
+  fill(body, h('p', { class: 'hint', role: 'status' }, 'Считаю порядок от склада'));
+  openSheet({ title: 'Порядок по районам', body: [pick, body] });
+
+  const show = ({ stops, road, meters }) => {
+    if (!sheetOpen() || !document.contains(body)) return;
+    const n = stops.reduce((s, x) => s + x.count, 0);
+    const first = stops[0];
+    const copy = async () => {
+      try {
+        await navigator.clipboard.writeText(place(first) + ', Warszawa');
+        toast('Адрес первой точки скопирован', 'good');
+      } catch {
+        toast('Не скопировалось: перепиши адрес руками', 'bad');
+      }
+    };
+    // the whole order as text, for the courier of the district: addresses and parcel numbers only
+    const send = async () => {
+      const text = [
+        `${zoneTitle(cur)} (${db.markOf(cur)}): ${packs(n)}. Старт со склада ${db.depot ? db.depot.name : ''}.`,
+        `Первая точка для Buttermile: ${place(first)}, Warszawa`,
+        'Порядок (№1 в начале буса у кабины, последний у двери):',
+        ...stops.map((s, i) => `${i + 1}. ${place(s)} (${s.parcels.map((p) => '№' + p.no).join(', ')})`),
+      ].join('\n');
+      try {
+        if (navigator.share) await navigator.share({ text });
+        else {
+          await navigator.clipboard.writeText(text);
+          toast('Порядок скопирован: вставь его в сообщение', 'good');
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        try {
+          await navigator.clipboard.writeText(text);
+          toast('Порядок скопирован: вставь его в сообщение', 'good');
+        } catch {
+          toast('Не получилось отправить порядок', 'bad');
+        }
+      }
+    };
+    const row = (s, i) =>
+      h(
+        'li',
+        { class: 'pile-stop' },
+        h('span', { class: 'pile-no z' + db.markOf(cur) }, String(i + 1)),
+        h(
+          'span',
+          { class: 'pile-text' },
+          h('b', null, place(s)),
+          h('small', null, packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '')).join(', ') + (s.rough ? ' · метка примерная' : '')),
+          i === 0 ? h('span', { class: 'pile-tag' }, 'в начало буса, к кабине') : i === stops.length - 1 && stops.length > 1 ? h('span', { class: 'pile-tag door' }, 'к задней двери') : null,
+        ),
+      );
+    fill(
+      body,
+      h('p', { class: 'lead' }, `${zoneTitle(cur)} (${db.markOf(cur)}): ${packs(n)}, ${stops.length} ${plural(stops.length, ['адрес', 'адреса', 'адресов'])}. Путь от склада ${far(meters)}${road ? ' по дорогам' : ' по прямой'}.`),
+      h('div', { class: 'pile-first' }, h('small', null, 'Первая точка: её вбить в Buttermile'), h('b', null, place(first)), h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: copy }, 'Скопировать адрес'), h('button', { class: 'btn', type: 'button', onclick: send }, 'Отправить порядок'))),
+      h('p', { class: 'hint' }, `Старт со склада ${db.depot ? db.depot.name : ''}. Клади в бус по списку: №1 первым, в самое начало к кабине, дальше по порядку; последний номер у задней двери. Пачки одного адреса клади вместе.`),
+      h('ol', { class: 'pile-list' }, ...stops.map(row)),
+      strays.length ? h('p', { class: 'hint' }, `Ни в один район не попали: ${strays.map((p) => `№${p.no} ${label(p)}`).join('; ')}.`) : null,
+    );
+  };
+  const known = piles.get(cur);
+  const fresh = known && known.size === pileOf(cur).length && known.at === pileOf(cur).map((p) => p.id).join();
+  if (fresh) return show(known.order);
+  pileOrder(cur).then((order) => {
+    piles.set(cur, { order, size: pileOf(cur).length, at: pileOf(cur).map((p) => p.id).join() });
+    show(order);
+  });
+}
+
 function deliver(key, yes) {
   for (const p of state.parcels) if (p.st !== 'pool' && keyOf(p) === key) p.st = yes ? 'done' : 'run';
   expanded = '';
@@ -2349,6 +2507,24 @@ function finishRun() {
 
 function renderRun() {
   const box = $('run');
+  if (!state.run && db.sorting) {
+    const n = state.parcels.filter((p) => p.st !== 'done').length;
+    const ids = pileIds();
+    fill(
+      box,
+      h(
+        'div',
+        { class: 'empty' },
+        h('div', { class: 'empty-art' }, icon('route', 38)),
+        h('h1', null, n ? `Разобрано: ${packs(n)}` : 'Куча пустая'),
+        h('div', { class: 'pile-tabs' }, ...ids.map((z) => h('button', { type: 'button', class: 'pile-tab z' + db.markOf(z), onclick: () => openPiles(z) }, h('b', null, db.markOf(z)), h('span', null, zoneTitle(z) + ' · ' + pileOf(z).length)))),
+        pileOf('').length ? h('p', { class: 'hint' }, `Ни в один район: ${packs(pileOf('').length)}`) : null,
+        h('p', { class: 'lead' }, n ? 'Разложил кучи? Нажми, и для каждого района будет порядок от склада: первая точка для Buttermile и что класть в начало буса, а что к двери.' : 'Снимай пачки: приложение крупно напишет, в чью кучу каждая.'),
+        h('button', { class: 'btn primary wide', type: 'button', onclick: () => (n ? openPiles() : setTab('scan')) }, n ? 'Разобрал пачки' : 'Снимать этикетки'),
+      ),
+    );
+    return;
+  }
   if (!state.run) {
     const n = poolParcels().length;
     fill(box,
@@ -2606,7 +2782,7 @@ function openSettings() {
     db.zones.length > 1
       ? block(
           'Мой район',
-          h('p', { class: 'lead' }, Array.isArray(state.settings.home) ? (db.home.length > 1 ? 'Ты вошёл в районы ' : 'Ты вошёл в район ') + db.home.join(' и ') + '.' : 'Ты ещё не вошёл: пока твоим считается район ' + db.home.join(' и ') + '.'),
+          h('p', { class: 'lead' }, Array.isArray(state.settings.home) ? db.sorting ? 'Ты вошёл как сортировщик всех районов.' : (db.home.length > 1 ? 'Ты вошёл в районы ' : 'Ты вошёл в район ') + db.home.join(' и ') + '.' : 'Ты ещё не вошёл: пока твоим считается район ' + db.home.join(' и ') + '.'),
           h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, Array.isArray(state.settings.home) ? 'Войти в другой район' : 'Войти'),
           h('p', { class: 'hint' }, 'Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает. Пачки в куче общие: после входа в другой район они остаются, меняется только то, какие из них твои.'),
         )
@@ -2708,7 +2884,7 @@ function setHome(ids) {
   const same = ids.length === db.home.length && ids.every((id) => db.home.includes(id));
   const first = !Array.isArray(state.settings.home);
   state.settings.home = ids;
-  const said = (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + ids.join(' и ') + '.' + (first ? ' Сменить можно в настройках.' : '');
+  const said = (db.zones.length > 2 && ids.length === db.zones.length ? 'Ты сортируешь все районы.' : (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + ids.join(' и ') + '.') + (first ? ' Сменить можно в настройках.' : '');
   if (same) {
     store.save(state);
     if (first) toast(said, 'good');
@@ -2732,7 +2908,10 @@ const HELLO = 'paczki.hello';
 function zonesTyped(text) {
   const words = String(text).split(/[^0-9A-Za-z]+/).filter(Boolean);
   const known = db.zones.map((z) => z.id);
-  return words.length && words.every((w) => known.includes(w)) ? known.filter((id) => words.includes(id)) : [];
+  // a district answers to its number and to the mark written on its parcels ("1" is Иван's 1250)
+  const idOf = (w) => (known.includes(w) ? w : (db.zones.find((z) => z.mark === w) || {}).id || '');
+  const ids = words.map(idOf);
+  return words.length && ids.every(Boolean) ? known.filter((id) => ids.includes(id)) : [];
 }
 
 /**
@@ -2756,9 +2935,16 @@ function askHome() {
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') enter();
   });
+  const all = db.zones.map((z) => z.id);
   openSheet({
     title: 'Вход',
-    body: [h('div', { class: 'field' }, h('label', { for: 'home-input' }, 'Номер твоего района'), input), said, h('button', { class: 'btn primary wide', type: 'button', onclick: enter }, 'Войти')],
+    body: [
+      h('div', { class: 'field' }, h('label', { for: 'home-input' }, 'Номер твоего района'), input),
+      said,
+      h('button', { class: 'btn primary wide', type: 'button', onclick: enter }, 'Войти'),
+      db.zones.length > 2 ? h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); setHome(all); } }, 'Я сортирую все районы') : null,
+      db.zones.length > 2 ? h('p', { class: 'hint' }, 'Сортировщику приложение крупно пишет, в чью кучу пачка: ' + pileIds().map((z) => `${db.markOf(z)} — ${db.nameOf(z)}`).join(', ') + '. Потом показывает для каждого района порядок от склада.') : null,
+    ],
   });
   input.focus();
 }
@@ -2874,7 +3060,7 @@ function bind() {
     e.target.value = '';
     for (const f of files) {
       try {
-        enqueue(await fileToCanvas(f));
+        await enqueueFile(f);
       } catch {
         toast('Это фото не открылось', 'bad');
       }
@@ -2965,7 +3151,7 @@ async function boot() {
   } catch {}
 
   // for testing from the console: feed a photo (Blob or File) as if it had been shot, look at what the app holds
-  window.paczki = { addPhoto: async (blob) => enqueue(await fileToCanvas(blob)), peek: () => ({ map, plan, planTiles, state, jobs }) };
+  window.paczki = { addPhoto: (blob) => enqueueFile(blob), peek: () => ({ map, plan, planTiles, state, jobs }) };
 
   // the code reader is fetched once and then kept by the service worker: after that it works without signal
   setTimeout(warmCodes, 2500);
