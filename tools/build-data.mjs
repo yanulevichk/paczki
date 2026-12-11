@@ -9,7 +9,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { district, zones, corners, zoneAt, distToOutline, overpass } from './district.mjs';
+import { district, zones, corners, zoneAt, distToOutline, overpass, sameHouse } from './district.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BUFFER_M = 120; // addresses this close to an outline are kept too (they belong to no district)
@@ -75,6 +75,10 @@ for (const rec of byKey.values()) {
   total++;
   if (zone) count[zone - 1]++;
 }
+
+for (const s of streets.values()) sameHouse(s.a);
+count.fill(0);
+for (const s of streets.values()) for (const a of s.a) if (a[4] || a[3]) count[(a[4] || a[3]) - 1]++;
 
 const numKey = (n) => [parseInt(n, 10) || 0, n];
 const out = {

@@ -160,6 +160,13 @@ export class AddressDb {
 
   /** The id of the district a point lies in, '' when it lies in none. */
   zoneAt(lat, lon) {
+    // a house of the base keeps the district written with it (28C goes with 28, 28A and 28B next to it)
+    if (!this.spots) {
+      this.spots = new Map();
+      for (const s of this.streets) for (const e of s.nums.values()) this.spots.set(e.lat.toFixed(6) + ',' + e.lon.toFixed(6), e.zone);
+    }
+    const kept = this.spots.get(lat.toFixed(6) + ',' + lon.toFixed(6));
+    if (kept !== undefined) return kept;
     const z = this.zones[polygonOf([lat, lon], this.zones.map((x) => x.polygon))];
     return z ? z.id : '';
   }

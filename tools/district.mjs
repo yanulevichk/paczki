@@ -27,6 +27,44 @@ export function zoneAt(lat, lon) {
   return polygonOf([lat, lon], zones.map((z) => z.polygon)) + 1;
 }
 
+/**
+ * Houses of one number on one street (28, 28A, 28B, 28C) stand together, on one side of the street: they are of
+ * one district. One of them that an outline leaves in another district, close to a border and next to the rest,
+ * goes with the rest. rows: a street's addresses, [number, lat, lon, 1 | 0, district]; changed in place.
+ * → how many changed
+ */
+export const SAME_HOUSE_BORDER_M = 40; // the odd one out lies at most this far from a border
+export const SAME_HOUSE_NEAR_M = 80; // and this close to a house of the rest
+export function sameHouse(rows) {
+  const zoneOf = (a) => a[4] || a[3] || 0;
+  const apart = (a, b) => Math.hypot((a[2] - b[2]) * KX, (a[1] - b[1]) * KY);
+  const groups = new Map();
+  for (const a of rows) {
+    const m = /^(\d+)/.exec(a[0]);
+    if (!m) continue;
+    if (!groups.has(m[1])) groups.set(m[1], []);
+    groups.get(m[1]).push(a);
+  }
+  let changed = 0;
+  for (const g of groups.values()) {
+    if (g.length < 3) continue; // two houses of a number give no majority
+    const count = new Map();
+    for (const a of g) count.set(zoneOf(a), (count.get(zoneOf(a)) || 0) + 1);
+    const [top, n] = [...count].sort((x, y) => y[1] - x[1])[0];
+    if (!top || n * 2 <= g.length) continue;
+    for (const a of g) {
+      if (zoneOf(a) === top) continue;
+      if (distToOutline(a[1], a[2]) > SAME_HOUSE_BORDER_M) continue;
+      if (!g.some((b) => zoneOf(b) === top && apart(a, b) < SAME_HOUSE_NEAR_M)) continue;
+      a.length = 4;
+      if (top === 1) a[3] = 1;
+      else { a[3] = 0; a[4] = top; }
+      changed++;
+    }
+  }
+  return changed;
+}
+
 /** Metres from a point to the nearest outline. */
 export function distToOutline(lat, lon) {
   const pt = toXY(lat, lon);

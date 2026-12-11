@@ -10,7 +10,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { district, corners as poly, zoneAt, overpass } from './district.mjs';
+import { district, corners as poly, zoneAt, overpass, sameHouse } from './district.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -759,6 +759,8 @@ if (base) {
     });
   }
   if (turned) console.log(`  ${turned} addresses changed their district with the move`);
+  const fellows = base.streets.reduce((n, st) => n + sameHouse(st.a), 0);
+  if (fellows) console.log(`  ${fellows} houses go with the others of their number (28C with 28, 28A, 28B)`);
   await writeFile(baseFile, JSON.stringify(base));
   console.log(`Address base ${baseFile}: ${all} addresses, ${moved} moved onto their houses (the farthest by ${Math.round(farthest)} m), ${unknown} not on the drawing`);
 }

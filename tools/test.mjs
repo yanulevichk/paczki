@@ -588,7 +588,9 @@ test('two districts: the district written with a house is the one its point lies
   const count = { 1240: 0, 1250: 0, 3: 0, 4: 0, '': 0 };
   for (const st of db.streets) {
     for (const a of st.nums.values()) {
-      assert.equal(a.zone, db.zoneAt(a.lat, a.lon), `${st.name} ${a.num}`);
+      // or it goes with the other houses of its number standing next to it (28C with 28, 28A and 28B)
+      const fellows = [...st.nums.values()].filter((b) => b !== a && parseInt(b.num, 10) === parseInt(a.num, 10) && b.zone === a.zone && dist([a.lat, a.lon], [b.lat, b.lon]) < 80);
+      if (a.zone !== db.zoneAt(a.lat, a.lon)) assert.ok(fellows.length >= 2 && db.distToZones(a.lat, a.lon) < 40, `${st.name} ${a.num}`);
       count[a.zone]++;
     }
   }
@@ -1089,6 +1091,8 @@ test('a house between two outlines goes to the nearer district, a house outside 
     const near = db.zones.map((z) => one(z).distToZones(a.lat, a.lon)).sort((x, y) => x - y);
     assert.ok(!(near[0] < 10 && near[1] < 25), `${st.name} ${a.num} lies between two districts and has none`);
   }
+  // the houses of one number stand together on one side of the street: one district for all of them
+  for (const n of ['28', '28A', '28B', '28C']) assert.equal(db.byName.get('Czerniakowska').nums.get(n).zone, '1240', `Czerniakowska ${n}`);
   for (const [s, n, z] of [['Czerniakowska', '151', '3'], ['Bartycka', '179', '4'], ['Czerniakowska', '26C', '1250'], ['Zwierzyniecka', '24', '1240']]) assert.equal(db.byName.get(s).nums.get(n).zone, z, `${s} ${n}`);
 });
 test('roads: a one-way street is driven round, never against its way', async () => {
