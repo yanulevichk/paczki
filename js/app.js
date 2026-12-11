@@ -17,7 +17,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 9;
+const VERSION = 10;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -2598,6 +2598,11 @@ function openSettings() {
   const noted = Object.keys(state.notes).length;
   const offline = h('p', { class: 'hint', role: 'status' }, 'Чтение на телефоне скачивается один раз, около 4 МБ, и потом работает без интернета.');
   const body = [
+    block(
+      'Новый день или новый заход',
+      h('button', { class: 'btn danger wide', type: 'button', onclick: askFresh }, state.parcels.length ? `Начать заново (сейчас пачек: ${state.parcels.length})` : 'Начать заново'),
+      h('p', { class: 'hint' }, 'Стирает все пачки и рейс, счёт пачек идёт снова с 1. Годится и утром, и посреди дня. Район, настройки и заметки к домам остаются.'),
+    ),
     db.zones.length > 1
       ? block(
           'Мой район',
@@ -2689,7 +2694,6 @@ function openSettings() {
   body.push(
     block(
       '',
-      h('button', { class: 'btn danger wide', type: 'button', onclick: () => ask({ title: 'Стереть всё', text: `Сотрутся все пачки (${state.parcels.length}) и рейс. Ключ, настройки и заметки останутся.`, yes: 'Стереть пачки и рейс', danger: true, then: wipe }) }, 'Стереть все пачки и рейс'),
       h('p', { class: 'hint' }, `В базе ${db.zones.length > 1 ? 'районы ' + db.zones.map((z) => z.id).join(' и ') : 'район ' + db.zones[0].id}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK и в двух поисках по OpenStreetMap (Nominatim, Photon). Пачки хранятся только в этом телефоне.`),
     ),
   );
@@ -2769,8 +2773,25 @@ function wipe() {
   found = null;
   scanMode = 'add';
   routeToken++;
+  // the camera forgets what it has taken: the same labels may be shot anew at once
+  caught.clear();
+  sight = null;
+  taken = null;
+  hideStamp();
   commit();
-  toast('Всё стёрто');
+  toast('Начали заново: куча пустая, счёт пойдёт с 1', 'good');
+}
+
+/** A new day, or a new load in the middle of one: every parcel and the run go, the count starts from 1. */
+function askFresh() {
+  const n = state.parcels.length;
+  ask({
+    title: 'Начать заново',
+    text: (n ? `Сотрутся все пачки (${n})${state.run ? ' и рейс' : ''}, счёт пойдёт снова с 1.` : 'Куча уже пустая; счёт пойдёт снова с 1.') + ' Район, настройки, ключ и заметки к домам останутся. Вернуть пачки будет нельзя.',
+    yes: 'Стереть и начать заново',
+    danger: true,
+    then: wipe,
+  });
 }
 
 // ---------- a newer build ----------
