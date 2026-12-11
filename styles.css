@@ -396,6 +396,7 @@ main { position: relative; min-height: 0; }
 .pile-text small { color: var(--ink-3); font-size: 14px; }
 .pile-tag { justify-self: start; margin-top: 3px; padding: 2px 9px; border-radius: 999px; background: var(--ink); color: var(--bg, #ffffff); font-size: 13px; font-weight: 700; }
 .pile-tag.door { background: var(--accent); color: var(--accent-ink); }
+.pile-tag.across { background: var(--bad-soft); color: var(--bad); }
 
 /* ---------- sheets ---------- */
 .sheet-wrap { position: fixed; inset: 0; z-index: 2000; display: grid; align-items: end; justify-items: center; background: rgba(8, 11, 16, 0.52); }

@@ -1068,3 +1068,107 @@ test('a big pile is ordered quickly and well: never worse than going always to t
     assert.ok(ms < 4000, `${size} stops took ${Math.round(ms)} ms`);
   }
 });
+test('a house between two outlines goes to the nearer district, a house outside them to none', async () => {
+  const { polygonOf } = await import('../js/geo.js');
+  // two squares 30 m apart (a border street drawn twice, a little off), a third far away
+  const m = 1 / 111000, k = 1 / (111000 * Math.cos(52.2 * Math.PI / 180));
+  const sq = (x0, y0, w, h) => [[52.2 + y0 * m, 21 + x0 * k], [52.2 + y0 * m, 21 + (x0 + w) * k], [52.2 + (y0 + h) * m, 21 + (x0 + w) * k], [52.2 + (y0 + h) * m, 21 + x0 * k]];
+  const west = sq(0, 0, 200, 200), east = sq(230, 0, 200, 200);
+  const at = (x, y) => [52.2 + y * m, 21 + x * k];
+  assert.equal(polygonOf(at(100, 100), [west, east]), 0, 'inside');
+  assert.equal(polygonOf(at(210, 100), [west, east]), 0, 'in the gap, nearer the west one');
+  assert.equal(polygonOf(at(222, 100), [west, east]), 1, 'in the gap, nearer the east one');
+  assert.equal(polygonOf(at(215, 215), [west, east]), -1, 'beyond the corner of both, not between them');
+  assert.equal(polygonOf(at(-10, 100), [west, east]), -1, 'outside the outer border');
+  assert.equal(polygonOf(at(-10, 100), [west]), -1, 'a single outline has no gaps');
+  // the real base: no house is left between two districts
+  const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
+  const one = (z) => new AddressDb({ name: '', city: '', zones: [z], streets: [] });
+  for (const st of db.streets) for (const a of st.nums.values()) {
+    if (a.zone) continue;
+    const near = db.zones.map((z) => one(z).distToZones(a.lat, a.lon)).sort((x, y) => x - y);
+    assert.ok(!(near[0] < 10 && near[1] < 25), `${st.name} ${a.num} lies between two districts and has none`);
+  }
+  for (const [s, n, z] of [['Czerniakowska', '151', '3'], ['Bartycka', '179', '4'], ['Czerniakowska', '26C', '1250'], ['Zwierzyniecka', '24', '1240']]) assert.equal(db.byName.get(s).nums.get(n).zone, z, `${s} ${n}`);
+});
+test('roads: a one-way street is driven round, never against its way', async () => {
+  const { Roads } = await import('../js/roads.js');
+  // a square of streets; the south one is one-way from west to east
+  const S = 6000; // about 800 m a side: too far to walk round
+  const data = { o: [52.2, 21.0], q: 2e-6, names: ['Południowa', 'Wschodnia', 'Północna', 'Zachodnia'], nodes: [0, 0, S, 0, 0, S, -S, 0], gates: [], turns: [],
+    edges: [[0, 1, 3, 1, 0, []], [1, 2, 1, 0, 1, []], [2, 3, 1, 0, 2, []], [3, 0, 1, 0, 3, []]] };
+  const roads = new Roads(data);
+  assert.equal(roads.ok[1], 0, 'east to west on the one-way street is not allowed');
+  const [, , x1, y1] = [0, 0, roads.x[1], roads.y[1]];
+  const at = (x, y) => roads.latlon(x, y);
+  // the van stands on the east street just north of the south-east corner; the house is on the one-way street
+  const here = at(x1 + 3, 30), house = at(x1 * 0.5, -8);
+  const from = roads.snap(here[0], here[1]), to = roads.snap(house[0], house[1], 'Południowa');
+  assert.equal(to.e, 0, 'the house is on the one-way street');
+  roads.search(roads.arcsOf(from).map((arc) => ({ arc, at: roads.along(from, arc) })), new Set([0]));
+  const seconds = roads.reach(to, 0);
+  // straight back along the one-way street would be some 400 m; round the other three streets it is over 3 km
+  assert.ok(seconds * 8 > 2.5 * x1, `driven round the block: ${Math.round(seconds)} s`);
+  assert.equal(roads.arcsOf(to).length, 1, 'only one way of coming to a house on a one-way street');
+});
+
+test('roads: a house is on the right or on the left of the van', async () => {
+  const { Roads, FAR_SIDE } = await import('../js/roads.js');
+  const data = { o: [52.2, 21.0], q: 2e-6, names: ['Główna'], nodes: [0, 0, 2000, 0], gates: [], turns: [], edges: [[0, 1, 1, 0, 0, []]] };
+  const roads = new Roads(data);
+  const north = roads.latlon(roads.x[1] / 2, 25), south = roads.latlon(roads.x[1] / 2, -25);
+  const n = roads.snap(north[0], north[1]), s = roads.snap(south[0], south[1]);
+  assert.equal(n.left, true, 'north of a road running east is its left');
+  assert.equal(roads.farSide(n, 0), FAR_SIDE[1], 'driving east, the house to the north is across the street');
+  assert.equal(roads.farSide(n, 1), 0, 'driving west it is on the right');
+  assert.equal(roads.farSide(s, 0), 0);
+  assert.ok(roads.farSide(s, 1) > 0);
+});
+
+test('roads: the exact order is the best of every order and every direction', async () => {
+  const { exact, search, bestStates } = await import('../js/roads.js');
+  let seed = 5;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const perms = (a) => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+  for (let round = 0; round < 15; round++) {
+    const n = 6;
+    const stateOf = [];
+    let S = 0;
+    for (let i = 0; i < n; i++) { const k = rnd() < 0.3 ? 1 : 2; stateOf.push([...Array(k).keys()].map((j) => S + j)); S += k; }
+    const pos = [...Array(n)].map(() => [rnd() * 1000, rnd() * 1000]);
+    const owner = stateOf.flatMap((l, i) => l.map(() => i));
+    const C = [...Array(S)].map((_, a) => Float64Array.from({ length: S }, (_, b) => Math.hypot(pos[owner[a]][0] - pos[owner[b]][0], pos[owner[a]][1] - pos[owner[b]][1]) + rnd() * 300));
+    const C0 = Float64Array.from({ length: S }, () => rnd() * 500);
+    let brute = Infinity;
+    for (const p of perms([...Array(n).keys()])) brute = Math.min(brute, bestStates(p, stateOf, C0, C).cost);
+    const o = exact(n, stateOf, C0, C);
+    assert.deepEqual([...o].sort(), [...Array(n).keys()]);
+    assert.ok(Math.abs(bestStates(o, stateOf, C0, C).cost - brute) < 1e-6, `round ${round}`);
+    const q = search(n + 0, stateOf, C0, C);
+    assert.ok(bestStates(q, stateOf, C0, C).cost <= brute * 1.05 + 1e-6, 'the quick search stays close');
+  }
+});
+
+test('roads: real stops of every district are put in order on the phone, along the roads', async () => {
+  const { Roads } = await import('../js/roads.js');
+  const roads = new Roads(JSON.parse(await readFile(new URL('../data/roads.json', import.meta.url), 'utf8')));
+  const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
+  for (const z of db.zones) {
+    const pool = [];
+    for (const s of db.streets) for (const a of s.nums.values()) if (a.zone === z.id) pool.push({ lat: a.lat, lon: a.lon, street: s.name });
+    const stops = pool.filter((_, i) => i % Math.floor(pool.length / 18) === 0).slice(0, 18);
+    const t = Date.now();
+    const p = await roads.plan(stops, { depot: [db.depot.lat, db.depot.lon] });
+    assert.ok(Date.now() - t < 5000, 'in a few seconds');
+    assert.deepEqual([...p.order].sort((a, b) => a - b), [...Array(stops.length).keys()]);
+    assert.ok(Number.isFinite(p.seconds) && p.seconds > 0);
+    const legs = roads.legs(p, p.order.map((i) => stops[i]), { depot: [db.depot.lat, db.depot.lon] });
+    assert.equal(legs.length, stops.length);
+    for (const l of legs) assert.ok(l && l.line.length >= 2 && l.line.every(([la, lo]) => Math.abs(la - 52.2) < 0.2 && Math.abs(lo - 21) < 0.2));
+    // the order along the roads is no worse than the order along straight lines, judged by the roads
+    const { optimizeOrder, matrixOf } = await import('../js/planner.js');
+    const straight = optimizeOrder(matrixOf([[db.depot.lat, db.depot.lon], ...stops.map((s) => [s.lat, s.lon])]), true).slice(1).map((i) => i - 1);
+    const judged = await roads.plan(straight.map((i) => stops[i]), { depot: [db.depot.lat, db.depot.lon] }, { keep: true });
+    assert.ok(p.seconds <= judged.seconds + 1, `${z.id}: ${Math.round(p.seconds)} s vs ${Math.round(judged.seconds)} s`);
+  }
+});

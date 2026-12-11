@@ -3,7 +3,7 @@
 //   osmFind - OpenStreetMap's search (Nominatim) locates a building of another district that the registry does not find
 //   osmAbout - the same search tells where about such an address is when the building is not found
 //   photonFind - a second, more forgiving search over OpenStreetMap (Photon) for a building the two above miss
-//   roadMatrix / roadLegs - a public routing server (OSRM) measures real driving between stops
+// The order of the stops and the drive between them are worked out on the phone (js/roads.js): no routing server.
 // Only a town, a street with or without a house number, a postcode, or bare coordinates are sent: never names or flat numbers.
 
 async function getJson(url, timeout, referrerPolicy = 'no-referrer') {
@@ -136,29 +136,4 @@ export async function photonFind(city, street, num, timeout = 7000) {
   if (!city) return [];
   const json = await getJson(PHOTON + '?' + new URLSearchParams({ q: `${street} ${num}, ${city}`, layer: 'house', limit: '10' }), timeout);
   return photonRows(json);
-}
-
-const ROUTER = 'https://router.project-osrm.org';
-const path = (points) => points.map((p) => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join(';');
-
-/** Driving seconds between every pair of points ([lat, lon]). Unreachable pairs come back as null. */
-export async function roadMatrix(points, timeout = 8000) {
-  const json = await getJson(`${ROUTER}/table/v1/driving/${path(points)}?annotations=duration`, timeout);
-  if (json.code !== 'Ok' || !Array.isArray(json.durations)) throw new Error('router: ' + json.code);
-  return json.durations;
-}
-
-/**
- * The drive through the points in the given order, leg by leg (a leg goes from one point to the next):
- * [{ line: [[lat, lon], ...], meters, seconds }, ...]
- */
-export async function roadLegs(points, timeout = 10000) {
-  const json = await getJson(`${ROUTER}/route/v1/driving/${path(points)}?overview=false&steps=true&geometries=geojson&continue_straight=false`, timeout);
-  const route = json.code === 'Ok' && json.routes && json.routes[0];
-  if (!route || !Array.isArray(route.legs) || route.legs.length !== points.length - 1) throw new Error('router: ' + json.code);
-  return route.legs.map((leg) => ({
-    line: (leg.steps || []).flatMap((step) => (step.geometry && step.geometry.coordinates ? step.geometry.coordinates.map(([lon, lat]) => [lat, lon]) : [])),
-    meters: leg.distance,
-    seconds: leg.duration,
-  }));
 }

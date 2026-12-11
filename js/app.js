@@ -9,7 +9,8 @@ import { dist, bounds } from './geo.js';
 import { store } from './store.js';
 import { aiRead, checkModel, warmLocalOcr, costOf, MODELS } from './ocr.js';
 import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
-import { registryFind, osmFind, osmAbout, photonFind, roadMatrix, roadLegs } from './services.js';
+import { registryFind, osmFind, osmAbout, photonFind } from './services.js';
+import { Roads } from './roads.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
 import { play, wakeSound, setSound } from './sound.js';
@@ -17,11 +18,11 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 11;
+const VERSION = 12;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
-const DATA = 3;
+const DATA = 4;
 
 const $ = (id) => document.getElementById(id);
 // a number never parts from its word at a line break: "550 м", "5 пачек"
@@ -2273,9 +2274,54 @@ function applyOrder(orderedKeys, extra) {
   state.run = { ...state.run, keys: [...done, ...keys], ...extra };
 }
 
+// ---------- the roads of the district: the order of the stops is worked out on the phone ----------
+
+let roads = null; // the van's roads (data/roads.json), once they have arrived
+let roadsWait = null;
+/** The road graph, fetched and read once, when an order is first wanted. → Roads | null */
+function loadRoads() {
+  if (!roadsWait) {
+    roadsWait = loadData('./data/roads.json', [1500, 3000]).then(
+      (data) => (roads = new Roads(data)),
+      () => {
+        roadsWait = null; // not to be had now: try again next time
+        return null;
+      },
+    );
+  }
+  return roadsWait;
+}
+
+/**
+ * Lay a worked-out plan along the roads: the line for the map (the road where the van is moved, a straight
+ * stroke where it is quicker to walk) and the metres of it.
+ * → { line, meters, across: the places in the order where the house stands across a main road from the van }
+ */
+function roadLine(graph, p, list, start) {
+  const legs = graph.legs(p, list, start);
+  const line = [];
+  const across = [];
+  let meters = 0;
+  legs.forEach((leg, k) => {
+    if (!leg) {
+      const s = list[p.order[k]];
+      line.push([s.lat, s.lon]);
+      return;
+    }
+    line.push(...leg.line);
+    meters += leg.meters;
+    if (leg.farMain) across.push(k);
+  });
+  return { line: line.length > 1 ? line : null, meters, across };
+}
+
+/** What the road planner needs of a stop. */
+const roadStop = (s) => ({ lat: s.lat, lon: s.lon, street: s.street || '' });
+
 /**
  * Put the stops that are still to do in order. Straight-line distances give the first answer at once;
- * then, if allowed and online, real driving times from the routing server improve it and draw the road.
+ * then the roads of the district, on the phone: one-way streets, turns, turning back, and the side of the street
+ * each house is on. Nothing about the stops is sent anywhere.
  *   from  - [lat, lon] to start from (the courier's position)
  *   first - key of the stop that has to be first
  *   keep  - true: do not reorder, only redraw the road for the present order
@@ -2302,39 +2348,21 @@ async function reroute({ from = null, first = '', keep = false } = {}) {
   let ordered = solve(matrixOf(all));
   set(ordered, { line: null, road: false, meters: pathLength(through(ordered)) });
 
-  if (!state.settings.roads || all.length < 2 || all.length > 70 || navigator.onLine === false) return;
+  if (!todo.length || todo.length > 150) return;
+  const graph = await loadRoads();
+  if (!graph || token !== routeToken || !state.run) return;
   try {
-    if (!keep) {
-      const drive = await roadMatrix(all);
-      if (token !== routeToken || !state.run) return;
-      ordered = solve(drive.map((row, i) => row.map((seconds, j) => (i === j ? 0 : hop(dist(all[i], all[j]), seconds).cost))));
-    }
-    const points = through(ordered);
-    const legs = await roadLegs(points);
+    const base = keep ? ordered : todo;
+    const list = base.map(roadStop);
+    const start = from ? { here: from } : null;
+    const p = await graph.plan(list, start, { keep, first: first && !keep ? 0 : -1 });
     if (token !== routeToken || !state.run) return;
-    // the line on the map: the road where the van is moved, a straight stroke where it is quicker to walk
-    const line = [points[0]];
-    let meters = 0;
-    legs.forEach((leg, i) => {
-      const way = hop(dist(points[i], points[i + 1]), leg.seconds);
-      if (!way.walk) line.push(...leg.line);
-      line.push(points[i + 1]);
-      meters += way.walk ? way.meters : leg.meters;
-    });
+    ordered = p.order.map((i) => base[i]);
+    const { line, meters } = roadLine(graph, p, list, start);
     set(ordered, { line, road: true, meters });
-  } catch {}
-}
-
-/**
- * Getting from one door to the next: walk, or move the van? Whichever is quicker.
- * A courier does not drive round the block to a house 40 metres back up a one-way street.
- *   straight - metres as the crow flies, seconds - the drive as the routing server sees it (null: no road)
- */
-function hop(straight, seconds) {
-  const meters = straight * 1.4; // walking is never a straight line
-  const walk = meters / 1.2; // seconds at an unhurried pace with a parcel
-  const drive = seconds == null ? Infinity : seconds + 45; // starting, parking and getting out again
-  return walk <= drive ? { walk: true, cost: walk, meters } : { walk: false, cost: drive, meters };
+  } catch (e) {
+    console.warn('roads', e);
+  }
 }
 
 // ---------- the heap sorted into piles: the order of each district from the depot ----------
@@ -2353,16 +2381,24 @@ async function pileOrder(id) {
   const pts = stops.map((s) => [s.lat, s.lon]);
   const all = start ? [start, ...pts] : pts;
   const solve = (M) => (start ? optimizeOrder(M, true).slice(1).map((i) => i - 1) : optimizeOrder(M, false));
-  let order = solve(matrixOf(all)), road = false;
-  if (state.settings.roads && stops.length > 1 && all.length <= 99 && navigator.onLine !== false) {
+  let order = solve(matrixOf(all));
+  let meters = pathLength((start ? [start] : []).concat(order.map((i) => pts[i])));
+  let road = false, across = [];
+  const graph = stops.length && stops.length <= 150 ? await loadRoads() : null;
+  if (graph) {
     try {
-      const drive = await roadMatrix(all);
-      order = solve(drive.map((row, i) => row.map((seconds, j) => (i === j ? 0 : hop(dist(all[i], all[j]), seconds).cost))));
+      const list = stops.map(roadStop);
+      const from = start ? { depot: start } : null;
+      const p = await graph.plan(list, from);
+      order = p.order;
+      ({ meters, across } = roadLine(graph, p, list, from));
       road = true;
-    } catch {}
+    } catch (e) {
+      console.warn('roads', e);
+    }
   }
   const ordered = order.map((i) => stops[i]);
-  return { stops: ordered, road, meters: pathLength((start ? [start] : []).concat(ordered.map((s) => [s.lat, s.lon]))) };
+  return { stops: ordered, road, meters, across };
 }
 
 const piles = new Map(); // district id → its order, as last worked out
@@ -2383,7 +2419,7 @@ function openPiles(id = '') {
   fill(body, h('p', { class: 'hint', role: 'status' }, 'Считаю порядок от склада'));
   openSheet({ title: 'Порядок по районам', body: [pick, body] });
 
-  const show = ({ stops, road, meters }) => {
+  const show = ({ stops, road, meters, across = [] }) => {
     if (!sheetOpen() || !document.contains(body)) return;
     const n = stops.reduce((s, x) => s + x.count, 0);
     const first = stops[0];
@@ -2430,6 +2466,7 @@ function openPiles(id = '') {
           h('b', null, place(s)),
           h('small', null, packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '')).join(', ') + (s.rough ? ' · метка примерная' : '')),
           i === 0 ? h('span', { class: 'pile-tag' }, 'в начало буса, к кабине') : i === stops.length - 1 && stops.length > 1 ? h('span', { class: 'pile-tag door' }, 'к задней двери') : null,
+          across.includes(i) ? h('span', { class: 'pile-tag across' }, 'дом через дорогу: перейди по переходу') : null,
         ),
       );
     fill(
@@ -2437,6 +2474,7 @@ function openPiles(id = '') {
       h('p', { class: 'lead' }, `${zoneTitle(cur)} (${db.markOf(cur)}): ${packs(n)}, ${stops.length} ${plural(stops.length, ['адрес', 'адреса', 'адресов'])}. Путь от склада ${far(meters)}${road ? ' по дорогам' : ' по прямой'}.`),
       h('div', { class: 'pile-first' }, h('small', null, 'Первая точка: её вбить в Buttermile'), h('b', null, place(first)), h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: copy }, 'Скопировать адрес'), h('button', { class: 'btn', type: 'button', onclick: send }, 'Отправить порядок'))),
       h('p', { class: 'hint' }, `Старт со склада ${db.depot ? db.depot.name : ''}. Клади в бус по списку: №1 первым, в самое начало к кабине, дальше по порядку; последний номер у задней двери. Пачки одного адреса клади вместе.`),
+      road ? h('p', { class: 'hint' }, 'Порядок посчитан в телефоне по дорогам района: односторонние улицы, запреты поворотов, развороты и сторона улицы, где стоит дом. Соседние дома идут пешком. Адреса никуда не отправляются.') : null,
       h('ol', { class: 'pile-list' }, ...stops.map(row)),
       strays.length ? h('p', { class: 'hint' }, `Ни в один район не попали: ${strays.map((p) => `№${p.no} ${label(p)}`).join('; ')}.`) : null,
     );
@@ -2832,8 +2870,7 @@ function openSettings() {
     ),
     block(
       'Маршрут',
-      toggle('Считать порядок по дорогам', state.settings.roads, (on) => { state.settings.roads = on; store.save(state); }),
-      h('p', { class: 'hint' }, 'Порядок объезда считает открытый сервис маршрутов OSRM. Ему уходят только координаты домов, без имён и квартир. Без этого порядок считается по прямой.'),
+      h('p', { class: 'hint' }, 'Порядок объезда телефон считает сам, по дорогам района, и без интернета. Кроме длины он учитывает односторонние улицы, запреты поворотов, шлагбаумы, развороты и сторону улицы: к дому на большой дороге лучше подъехать так, чтобы он был справа. Соседние дома идут пешком. Адреса и порядок никуда не отправляются.'),
     ),
     block(
       'Заметки к домам',

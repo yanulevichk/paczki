@@ -49,8 +49,9 @@ async function download() {
   way["waterway"](${bbox});
   way["amenity"="parking"](${bbox});
   node["entrance"](${bbox});
-  node["barrier"~"^(gate|lift_gate|swing_gate|sliding_gate)$"](${bbox});
+  node["barrier"~"^(gate|lift_gate|swing_gate|sliding_gate|bollard|block|chain)$"](${bbox});
   nwr["addr:housenumber"](${bbox});
+  relation["type"="restriction"](${bbox});
 );
 out body geom;`;
   return overpass(query, 220000);
@@ -566,6 +567,105 @@ for (const el of els) {
   }
 }
 green.sort((a, b) => a.kind - b.kind || b.size - a.size); // big lawns first, so that a playground on a lawn stays visible
+
+// ---------- the road graph: data/roads.json ----------
+// The app works out the order of the stops on the phone itself, along these roads: nothing about the stops has
+// to go to a routing server. Every way a van may use (tunnels too: they are not drawn, but they are driven),
+// cut where ways meet, with one-way streets, ways closed to traffic, gates and the turn restrictions of junctions.
+const RW = []; // { id, cls, oneway, closed, name, nodes, geo }
+const roadNames = [], roadNameIds = new Map();
+const roadName = (s) => {
+  if (!s) return -1;
+  if (!roadNameIds.has(s)) { roadNameIds.set(s, roadNames.length); roadNames.push(s); }
+  return roadNameIds.get(s);
+};
+for (const el of els) {
+  const t = el.tags || {};
+  if (el.type !== 'way' || !t.highway || !el.geometry || t.area === 'yes') continue;
+  let cls = ROAD[t.highway];
+  if (cls === undefined || cls > 4) continue;
+  if (cls === 4 && MINOR_SERVICE.has(t.service)) cls = 5;
+  if (/^(construction|proposed|abandoned)$/.test(t.highway)) continue;
+  let nodes = el.nodes.slice(), geo = el.geometry.map((g) => [g.lat, g.lon]);
+  let oneway = t.oneway === 'yes' || t.oneway === '1' || t.oneway === 'true' || t.junction === 'roundabout' || t.junction === 'circular' || t.highway === 'motorway';
+  if (t.oneway === 'no') oneway = false;
+  if (t.oneway === '-1') { oneway = true; nodes.reverse(); geo.reverse(); }
+  const closed = no(t.access) || no(t.motor_vehicle) || no(t.vehicle) || no(t.motorcar);
+  RW.push({ id: el.id, cls, oneway, closed, name: roadName(t.name), nodes, geo });
+}
+// the nodes where the graph branches: ends of ways, nodes shared by ways, gates, the middle node of a restriction
+const uses = new Map();
+for (const w of RW) w.nodes.forEach((n, i) => uses.set(n, (uses.get(n) || 0) + (i === 0 || i === w.nodes.length - 1 ? 2 : 1)));
+const gateIds = new Map(); // node -> 0 a gate or a barrier arm (it holds the van up), 1 posts or blocks (no van passes)
+for (const el of els) {
+  const b = (el.tags && el.tags.barrier) || '';
+  if (el.type !== 'node' || !uses.has(el.id) || !/gate|bollard|block|chain/.test(b)) continue;
+  if (/yes|permissive|designated|destination/.test(el.tags.motor_vehicle || el.tags.access || '')) continue;
+  gateIds.set(el.id, /gate|chain/.test(b) ? 0 : 1);
+}
+const viaIds = new Set();
+const rawTurns = [];
+for (const el of els) {
+  const t = el.tags || {};
+  if (el.type !== 'relation' || t.type !== 'restriction' || !el.members) continue;
+  const kind = t.restriction || t['restriction:motorcar'] || '';
+  if (t.except && /motorcar|delivery/.test(t.except)) continue;
+  const m = (role, type) => el.members.filter((x) => x.role === role && x.type === type);
+  const from = m('from', 'way'), via = m('via', 'node'), to = m('to', 'way');
+  if (from.length !== 1 || via.length !== 1 || to.length !== 1 || !/^(no_|only_)/.test(kind)) continue;
+  viaIds.add(via[0].ref);
+  rawTurns.push({ from: from[0].ref, via: via[0].ref, to: to[0].ref, only: kind.startsWith('only_') });
+}
+const isGraphNode = (n) => uses.get(n) > 1 || gateIds.has(n) || viaIds.has(n);
+const gIndex = new Map(), gPts = [];
+const gNode = (id, ll) => {
+  if (!gIndex.has(id)) { gIndex.set(id, gPts.length); gPts.push(ll); }
+  return gIndex.get(id);
+};
+const gEdges = []; // { a, b, cls, flags, name, pts: [[lat, lon]...] from a to b, way }
+for (const w of RW) {
+  let start = 0;
+  for (let i = 1; i < w.nodes.length; i++) {
+    if (i < w.nodes.length - 1 && !isGraphNode(w.nodes[i])) continue;
+    const a = gNode(w.nodes[start], w.geo[start]), b = gNode(w.nodes[i], w.geo[i]);
+    if (a !== b || i - start > 1) gEdges.push({ a, b, cls: w.cls, flags: (w.oneway ? 1 : 0) | (w.closed ? 2 : 0), name: w.name, pts: w.geo.slice(start, i + 1), way: w.id, na: w.nodes[start], nb: w.nodes[i] });
+    start = i;
+  }
+}
+const edgeAt = (way, node) => gEdges.findIndex((e) => e.way === way && (e.na === node || e.nb === node));
+const gTurns = [];
+for (const r of rawTurns) {
+  const f = edgeAt(r.from, r.via), t = edgeAt(r.to, r.via);
+  if (f !== -1 && t !== -1) gTurns.push([f, gIndex.get(r.via), t, r.only ? 1 : 0]);
+}
+{
+  const ux = (lon) => Math.round((lon - LON0) / Q), uy = (lat) => Math.round((lat - LAT0) / Q);
+  const flat = [];
+  let px = 0, py = 0;
+  for (const [lat, lon] of gPts) { const X = ux(lon), Y = uy(lat); flat.push(X - px, Y - py); px = X; py = Y; }
+  const graph = {
+    v: 1,
+    rev: district.rev || 1,
+    generated: new Date().toISOString().slice(0, 10),
+    source: '© OpenStreetMap contributors, ODbL',
+    o: [+LAT0.toFixed(7), +LON0.toFixed(7)],
+    q: Q,
+    names: roadNames,
+    nodes: flat, // x, y of every node in units of q from o, each one from the one before it
+    gates: [...gateIds].filter(([id]) => gIndex.has(id)).map(([id, kind]) => [gIndex.get(id), kind]), // [node, 0 gate | 1 posts]
+    // [from node, to node, class, flags (1 one-way from → to, 2 closed to traffic), name, the bends between, each from the one before]
+    edges: gEdges.map((e) => {
+      const mid = [];
+      let x = ux(gPts[e.a][1]), y = uy(gPts[e.a][0]);
+      for (const [lat, lon] of e.pts.slice(1, -1)) { const X = ux(lon), Y = uy(lat); if (X !== x || Y !== y) mid.push(X - x, Y - y); x = X; y = Y; }
+      return [e.a, e.b, e.cls, e.flags, e.name, mid];
+    }),
+    turns: gTurns, // [from edge, through node, to edge, 1: the only way allowed | 0: forbidden]
+  };
+  const gj = JSON.stringify(graph);
+  await writeFile(path.join(here, '..', 'data', 'roads.json'), gj);
+  console.log(`Written data/roads.json: ${(gj.length / 1024).toFixed(0)} KB, ${gPts.length} nodes, ${gEdges.length} edges (one-way ${gEdges.filter((e) => e.flags & 1).length}, closed ${gEdges.filter((e) => e.flags & 2).length}), gates ${graph.gates.filter((g) => !g[1]).length}, posts ${graph.gates.filter((g) => g[1]).length}, turn rules ${gTurns.length} of ${rawTurns.length}`);
+}
 
 // ---------- writing ----------
 

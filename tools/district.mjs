@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { polygonOf } from '../js/geo.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,19 +19,12 @@ const KY = 110574;
 const toXY = (lat, lon) => [(lon - lon0) * KX, (lat - lat0) * KY];
 const rings = zones.map((z) => z.polygon.map(([lat, lon]) => toXY(lat, lon)));
 
-function inRing(pt, ring) {
-  let c = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i], [xj, yj] = ring[j];
-    if (yi > pt[1] !== yj > pt[1] && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) c = !c;
-  }
-  return c;
-}
-
-/** The district a point lies in: 1 for the first of tools/district.json, 2 for the second, 0 for none. */
+/**
+ * The district a point belongs to: 1 for the first of tools/district.json, 2 for the second, 0 for none.
+ * The very rule the app uses (js/geo.js): a house in a gap between two outlines goes to the nearer one.
+ */
 export function zoneAt(lat, lon) {
-  const pt = toXY(lat, lon);
-  return rings.findIndex((r) => inRing(pt, r)) + 1;
+  return polygonOf([lat, lon], zones.map((z) => z.polygon)) + 1;
 }
 
 /** Metres from a point to the nearest outline. */

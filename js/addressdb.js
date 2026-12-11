@@ -1,7 +1,7 @@
 // The district's address base: every street with its house numbers and coordinates.
 // Street matching is deliberately closed-vocabulary: a label can only resolve to a street
 // that really exists in the district, which is what makes misread labels recoverable.
-import { inPolygon, distToPolygon } from './geo.js';
+import { distToPolygon, polygonOf } from './geo.js';
 
 /** Upper-case and strip Polish diacritics, keeping punctuation and length-preserving where possible. */
 export function fold(s) {
@@ -160,7 +160,7 @@ export class AddressDb {
 
   /** The id of the district a point lies in, '' when it lies in none. */
   zoneAt(lat, lon) {
-    const z = this.zones.find((x) => inPolygon([lat, lon], x.polygon));
+    const z = this.zones[polygonOf([lat, lon], this.zones.map((x) => x.polygon))];
     return z ? z.id : '';
   }
 
@@ -171,7 +171,7 @@ export class AddressDb {
 
   /** Is the point inside one of the courier's own districts? */
   isInside(lat, lon) {
-    return this.rings.some((r) => inPolygon([lat, lon], r));
+    return this.isHome(this.zoneAt(lat, lon));
   }
 
   /** Metres from a point to the nearest outline of the courier's districts. */
