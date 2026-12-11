@@ -19,6 +19,12 @@ export const SPEED = [10, 8, 7, 5.5, 4, 2.5];
 export const PARK = 45;
 const WALK = 1.2; // metres a second on foot with a parcel
 const WALK_DETOUR = 1.4; // walking is never a straight line
+// Only a door close by is walked to: along the same street by the pavement, or round the corner. Between two
+// streets stand houses, yards and fences, and a straight line on the map is no way to walk.
+const WALK_SAME_STREET = 120;
+const WALK_OTHER_STREET = 50;
+const sameStreet = (a, b) => !!a.street && !!b.street && a.street.toLowerCase() === b.street.toLowerCase();
+const walkable = (a, b, d) => d <= (sameStreet(a, b) ? WALK_SAME_STREET : WALK_OTHER_STREET);
 /** Seconds lost when the house is on the left, by class of road: two-way streets, one-way streets. */
 export const FAR_SIDE = [240, 120, 35, 8, 0, 0];
 export const FAR_SIDE_ONE_WAY = [240, 240, 0, 0, 0, 0];
@@ -359,7 +365,7 @@ export class Roads {
         }
         const d = straight(stops[i], stops[j]);
         if (!(drive < Infinity)) drive = (d * 1.6) / 5 + 60; // no road found: a rough guess
-        const walk = (d * WALK_DETOUR) / WALK;
+        const walk = walkable(stops[i], stops[j], d) ? (d * WALK_DETOUR) / WALK : Infinity;
         C[s][t] = Math.min(drive + PARK + arrive(t), walk);
       }
     }
@@ -383,7 +389,7 @@ export class Roads {
         if (spot && st.arc >= 0) for (const sd of seeds) if (sd.arc === st.arc && this.along(spots[st.i], st.arc) >= sd.at) c = Math.min(c, (this.time[st.arc] * (this.along(spots[st.i], st.arc) - sd.at)) / this.len[spots[st.i].e]);
         const d = straight(at, stops[st.i]);
         if (!(c < Infinity)) c = (d * 1.6) / 5 + 60;
-        C0[t] = Math.min(c + PARK + arrive(t), start.here ? (d * WALK_DETOUR) / WALK : Infinity);
+        C0[t] = Math.min(c + PARK + arrive(t), start.here && d <= WALK_OTHER_STREET ? (d * WALK_DETOUR) / WALK : Infinity);
       }
     }
     const order = opts.keep ? [...Array(n).keys()] : solve(n, stateOf, C0, C, opts.first ?? -1);
@@ -433,7 +439,7 @@ export class Roads {
       const st = states[k];
       const to = [stops[i].lat, stops[i].lon];
       const leg = { line: [], walk: false, meters: 0, seconds: 0, uturns: 0, ends: 0, left: 0, far: 0, farBusy: 0, farMain: 0 };
-      if (!prev) { prev = { point: to, spot: spots[i], arc: st.arc }; out.push(null); return; }
+      if (!prev) { prev = { point: to, spot: spots[i], arc: st.arc, stop: stops[i] }; out.push(null); return; }
       const d = Math.hypot((to[1] - prev.point[1]) * this.KX, (to[0] - prev.point[0]) * this.KY);
       const walk = (d * WALK_DETOUR) / WALK;
       const sp = spots[i];
@@ -458,7 +464,7 @@ export class Roads {
         }
         path = { seeds, direct };
       }
-      if (!prev.depot && walk <= drive + PARK) {
+      if (!prev.depot && walkable(prev.stop || {}, stops[i], d) && walk <= drive + PARK) {
         leg.walk = true;
         leg.line = [prev.point, to];
         leg.meters = d * WALK_DETOUR;
@@ -484,8 +490,8 @@ export class Roads {
       }
       out.push(leg);
       // after walking the van stays where it was
-      if (!leg.walk) prev = { point: to, spot: sp, arc: st.arc };
-      else if (!prev.spot) prev = { point: to, spot: sp, arc: st.arc };
+      if (!leg.walk) prev = { point: to, spot: sp, arc: st.arc, stop: stops[i] };
+      else if (!prev.spot) prev = { point: to, spot: sp, arc: st.arc, stop: stops[i] };
     });
     return out;
   }

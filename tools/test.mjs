@@ -1166,13 +1166,28 @@ test('roads: real stops of every district are put in order on the phone, along t
     assert.ok(Date.now() - t < 5000, 'in a few seconds');
     assert.deepEqual([...p.order].sort((a, b) => a - b), [...Array(stops.length).keys()]);
     assert.ok(Number.isFinite(p.seconds) && p.seconds > 0);
-    const legs = roads.legs(p, p.order.map((i) => stops[i]), { depot: [db.depot.lat, db.depot.lon] });
+    const legs = roads.legs(p, stops, { depot: [db.depot.lat, db.depot.lon] });
     assert.equal(legs.length, stops.length);
     for (const l of legs) assert.ok(l && l.line.length >= 2 && l.line.every(([la, lo]) => Math.abs(la - 52.2) < 0.2 && Math.abs(lo - 21) < 0.2));
+    // the courier walks only to a door close by: along the street, or round the corner, never across the yards
+    for (const l of legs) if (l.walk) assert.ok(l.meters / 1.4 <= 120.5, `walked ${Math.round(l.meters / 1.4)} m`);
     // the order along the roads is no worse than the order along straight lines, judged by the roads
     const { optimizeOrder, matrixOf } = await import('../js/planner.js');
     const straight = optimizeOrder(matrixOf([[db.depot.lat, db.depot.lon], ...stops.map((s) => [s.lat, s.lon])]), true).slice(1).map((i) => i - 1);
     const judged = await roads.plan(straight.map((i) => stops[i]), { depot: [db.depot.lat, db.depot.lon] }, { keep: true });
     assert.ok(p.seconds <= judged.seconds + 1, `${z.id}: ${Math.round(p.seconds)} s vs ${Math.round(judged.seconds)} s`);
   }
+});
+test('roads: no walking across the yards from one street to another (Pod Skocznia 15 to Leszczyny 3, 153 m apart)', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { AddressDb } = await import('../js/addressdb.js');
+  const { Roads } = await import('../js/roads.js');
+  const base = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')), ['1250']);
+  const graph = new Roads(JSON.parse(await readFile(new URL('../data/roads.json', import.meta.url), 'utf8')));
+  const get = (s, n) => { const e = base.byName.get(s).nums.get(n); return { lat: e.lat, lon: e.lon, street: s }; };
+  const stops = [get('Pod Skocznią', '15'), get('Leszczyny', '3'), get('Czerniakowska', '28'), get('Czerniakowska', '28C')];
+  const p = await graph.plan(stops, null, { keep: true });
+  const legs = graph.legs(p, stops, null);
+  assert.equal(legs[1].walk, false, 'Leszczyny 3 is driven to');
+  assert.equal(legs[3].walk, true, '28C is next door to 28: walked');
 });
