@@ -8,16 +8,19 @@ const fresh = () => ({
   v: 1,
   seq: 0, // the last parcel number handed out
   // code: the track ID or the parcel number off the label; sig: the fingerprint of its address code (see codes.js)
-  parcels: [], // { id, no, s: street, n: house number, apt, lat, lon, st: 'pool' | 'run' | 'done', approx, out, code, sig, t }
+  // tags: the courier's marks (heavy, big, fragile...), memo: his comment
+  parcels: [], // { id, no, s: street, n: house number, apt, lat, lon, st: 'pool' | 'run' | 'done', approx, out, code, sig, t, tags, memo }
   todo: [], // labels that were photographed but whose address still has to be confirmed
-  run: null, // { keys: [stop key in visiting order], line: [[lat, lon]] | null, meters, road, t }
+  // fixed: how many of the stops still to do are in the courier's own order; the rest follow on, worked out
+  run: null, // { keys: [stop key in visiting order], line: [[lat, lon]] | null, meters, road, t, fixed }
   notes: {}, // 'street|house number' -> the courier's own note: door code, entrance, floor
   // how the labels were read: today { day, code, phone, ai } and Claude's answers this month { month, calls, usd }
   tally: null,
   // theme: auto | light | dark; map: plan (the app's own drawing) | osm (ordinary map tiles)
   // engine, for a label its codes do not settle: auto - the phone, Claude only when the phone is not sure;
   //   ai - Claude at once; local - never Claude. shoot: the camera takes a label by itself when it sees its code.
-  settings: { want: 40, model: 'claude-opus-5-5', engine: 'auto', shoot: true, roads: true, theme: 'auto', sound: true, map: 'plan' },
+  // voice: the leading to the next stop says the turns aloud
+  settings: { want: 40, model: 'claude-opus-5-5', engine: 'auto', shoot: true, roads: true, theme: 'auto', sound: true, map: 'plan', voice: true },
 });
 
 export const store = {

@@ -1191,3 +1191,39 @@ test('roads: no walking across the yards from one street to another (Pod Skoczni
   assert.equal(legs[1].walk, false, 'Leszczyny 3 is driven to');
   assert.equal(legs[3].walk, true, '28C is next door to 28: walked');
 });
+test('leading: the way to a stop ends at it, says its turns with street names, and minds the way the van faces', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { AddressDb } = await import('../js/addressdb.js');
+  const { Roads } = await import('../js/roads.js');
+  const base = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')), ['1250']);
+  const graph = new Roads(JSON.parse(await readFile(new URL('../data/roads.json', import.meta.url), 'utf8')));
+  const get = (s, n) => { const e = base.byName.get(s).nums.get(n); return { lat: e.lat, lon: e.lon, street: s }; };
+  const L = get('Leszczyny', '3'), P = get('Pod Skocznią', '15');
+  const r = graph.drive([L.lat, L.lon], null, P);
+  assert.ok(r && r.line.length > 2 && r.meters > 150 && r.meters < 2000, JSON.stringify(r && r.meters));
+  const last = r.steps[r.steps.length - 1];
+  assert.equal(last.kind, 'arrive');
+  assert.ok(Math.abs(last.m - r.meters) < 1);
+  for (let i = 1; i < r.steps.length; i++) assert.ok(r.steps[i].m >= r.steps[i - 1].m, 'steps go forward');
+  assert.ok(r.steps.some((s) => s.kind !== 'arrive' && s.name), 'turns name their streets');
+  // facing away from the way: the van has to turn back first, so it never costs less
+  const e = graph.snap(L.lat, L.lon, 'Leszczyny');
+  const g = graph.geo[e.e];
+  const along = (Math.atan2(g[2] - g[0], g[3] - g[1]) * 180) / Math.PI;
+  const a = graph.drive([L.lat, L.lon], along, P), b = graph.drive([L.lat, L.lon], along + 180, P);
+  assert.ok(a && b && Math.min(a.seconds, b.seconds) >= r.seconds - 1, 'knowing the heading never makes the way cheaper than not knowing it');
+  // random rides across the four districts: nearly always a way, quickly
+  const all = [];
+  for (const s of base.streets) for (const x of s.nums.values()) if (x.zone) all.push({ lat: x.lat, lon: x.lon, street: s.name });
+  let seed = 11, miss = 0;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const t0 = performance.now();
+  for (let i = 0; i < 120; i++) {
+    const p = all[Math.floor(rnd() * all.length)], q = all[Math.floor(rnd() * all.length)];
+    const w = graph.drive([p.lat, p.lon], rnd() * 360, q);
+    if (!w) miss++;
+    else assert.equal(w.steps[w.steps.length - 1].kind, 'arrive');
+  }
+  assert.ok(miss <= 3, `no way found ${miss} times`);
+  assert.ok((performance.now() - t0) / 120 < 60, 'a way takes well under a tenth of a second');
+});

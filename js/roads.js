@@ -518,6 +518,27 @@ export class Roads {
     }
     const pts = [];
     let meters = 0;
+    // what to do and where, for leading the courier: a turn at a junction, a change of street, turning back
+    const steps = [];
+    const nameOf = (a) => this.names[this.nm[a >> 1]] || '';
+    const step = (u, w) => {
+      const v = this.head(u);
+      let kind = '';
+      if (u >> 1 === w >> 1) kind = 'back';
+      else {
+        const ex = this.hx1[u], ey = this.hy1[u], sx = this.hx0[w], sy = this.hy0[w];
+        const ang = Math.atan2(ex * sy - ey * sx, ex * sx + ey * sy);
+        // where two stretches of one road meet there is nothing to choose: only a junction is a turn
+        if (this.deg[v] <= 2) kind = Math.abs(ang) > SHARP ? 'back' : '';
+        else if (Math.abs(ang) > SHARP) kind = 'back';
+        else if (ang > 55 * RAD) kind = 'left';
+        else if (ang > 20 * RAD) kind = 'slight-left';
+        else if (ang < -55 * RAD) kind = 'right';
+        else if (ang < -20 * RAD) kind = 'slight-right';
+        else if (nameOf(w) && nameOf(w) !== nameOf(u)) kind = 'straight';
+      }
+      if (kind) steps.push({ m: meters, kind, name: nameOf(w), at: pts[pts.length - 1] });
+    };
     const piece = (a, from, to) => {
       const e = a >> 1, g = this.geo[e], cum = this.cum[e], L = this.len[e];
       // positions along the edge from a
@@ -537,19 +558,98 @@ export class Roads {
       meters += hi - lo;
       for (const [x, y] of seg) pts.push(this.latlon(x, y));
     };
+    // the van stood facing the other way and has to turn back first
+    const backFirst = direct ? direct.cost > 0 : seedArc >= 0 && (seeds.find((x) => x.arc === seedArc) || {}).cost > 0;
     if (direct) piece(arc, seedAt, this.along(spot, arc));
     else {
       if (seedArc >= 0) {
         piece(seedArc, seedAt, this.len[seedArc >> 1]);
-        if (arcs.length) this.count(seedArc, arcs[0], leg);
+        if (arcs.length) { this.count(seedArc, arcs[0], leg); step(seedArc, arcs[0]); }
       }
       arcs.forEach((a, k) => {
         piece(a, 0, k === arcs.length - 1 ? this.along(spot, a) : this.len[a >> 1]);
-        if (k + 1 < arcs.length) this.count(a, arcs[k + 1], leg);
+        if (k + 1 < arcs.length) { this.count(a, arcs[k + 1], leg); step(a, arcs[k + 1]); }
       });
     }
+    if (backFirst && pts.length) steps.unshift({ m: 0, kind: 'back', name: '', at: pts[0] });
+    if (pts.length) steps.push({ m: meters, kind: 'arrive', name: '', at: pts[pts.length - 1] });
     leg.line = pts;
     leg.meters = meters;
+    leg.steps = steps;
+  }
+
+  /**
+   * The way for the van from where it is now to one stop, for leading the courier there.
+   *   from: [lat, lon]; heading: degrees from north the van is moving in, or null; stop: { lat, lon, street }
+   * -> { line, meters, seconds, steps: [{ m, kind, name, at }] } | null when the roads do not reach it
+   */
+  drive(from, heading, stop) {
+    const sp = this.snap(stop.lat, stop.lon, stop.street || '');
+    if (!sp) return null;
+    const at = { lat: from[0], lon: from[1] };
+    const s0 = this.snap(at.lat, at.lon);
+    let seeds;
+    if (s0 && s0.d < 60) {
+      seeds = this.arcsOf(s0).map((arc) => {
+        let cost = 0;
+        if (heading != null && Number.isFinite(heading)) {
+          // the van goes the way it is facing; the other way along this street means turning it back
+          const g = this.geo[s0.e], cum = this.cum[s0.e];
+          let i = 1;
+          while (i < cum.length - 1 && cum[i] < s0.t) i++;
+          let dx = g[2 * i] - g[2 * i - 2], dy = g[2 * i + 1] - g[2 * i - 1];
+          if (arc & 1) { dx = -dx; dy = -dy; }
+          const hx = Math.sin(heading * RAD), hy = Math.cos(heading * RAD);
+          if (dx * hx + dy * hy < 0) cost = this.uturnAt(s0);
+        }
+        return { arc, at: this.along(s0, arc), cost };
+      });
+    } else seeds = this.entries(at).map(({ node, d }) => ({ node, cost: (d * 1.35) / 9 }));
+    const arcs = this.arcsOf(sp);
+    if (!arcs.length) return null;
+    const best = this.bestArrival(seeds, sp, arcs) || this.bestArrival((seeds = this.nearNodes(at)), sp, arcs);
+    if (!best) return null;
+    const leg = { line: [], meters: 0, uturns: 0, ends: 0, left: 0, steps: [] };
+    this.search(seeds, new Set([best.arc]), null);
+    this.trace({ seeds, direct: best.direct }, best.arc, sp, leg);
+    const onRoad = !!seeds[0] && seeds[0].arc !== undefined;
+    if (!onRoad && leg.line.length) {
+      // from off the roads of the data: a straight stroke to the first one
+      const [la, lo] = leg.line[0];
+      const d = Math.hypot((la - from[0]) * this.KY, (lo - from[1]) * this.KX);
+      leg.line.unshift(from);
+      leg.meters += d;
+      for (const s of leg.steps) s.m += d;
+    }
+    leg.line.push([stop.lat, stop.lon]);
+    return { line: leg.line, meters: leg.meters, seconds: best.cost, steps: leg.steps };
+  }
+
+  /** Nodes close to a point, of any road, as seeds: where the van stands on a stretch that leads nowhere. */
+  nearNodes(at, k = 6) {
+    const [px, py] = this.xy(at.lat, at.lon);
+    const list = [];
+    for (let v = 0; v < this.x.length; v++) if (this.outStart[v + 1] > this.outStart[v]) list.push({ node: v, d: Math.hypot(this.x[v] - px, this.y[v] - py) });
+    list.sort((a, b) => a.d - b.d);
+    return list.slice(0, k).map(({ node, d }) => ({ node, cost: (d * 1.35) / 5 }));
+  }
+
+  /** The cheapest way of standing at a spot after a search from the seeds: { arc, cost, direct } | null */
+  bestArrival(seeds, sp, arcs) {
+    if (!seeds.length) return null;
+    this.search(seeds, new Set(arcs), null);
+    let best = null;
+    for (const arc of arcs) {
+      let cost = this.P[arc] + (this.time[arc] * this.along(sp, arc)) / this.len[sp.e];
+      let direct = null;
+      for (const s of seeds) if (s.arc === arc && this.along(sp, arc) >= s.at) {
+        const c = s.cost + (this.time[arc] * (this.along(sp, arc) - s.at)) / this.len[sp.e];
+        if (c <= cost) { cost = c; direct = s; }
+      }
+      cost += this.farSide(sp, arc);
+      if (cost < Infinity && (!best || cost < best.cost)) best = { arc, cost, direct };
+    }
+    return best;
   }
 
   count(u, w, leg) {

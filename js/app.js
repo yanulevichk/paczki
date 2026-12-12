@@ -18,7 +18,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 14;
+const VERSION = 15;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -178,6 +178,74 @@ const ROUGH = {
 /** Why the point of a parcel or of a stop is not its house; '' when it is. */
 const roughText = (x) => ROUGH[x.rough] || (x.approx ? 'точка поставлена руками' : '');
 const label = (p) => place(p) + (p.apt ? ', кв. ' + p.apt : '');
+// Marks a courier puts on a parcel when it is taken in hand: what it is like to carry, what to do at the door.
+const TAGS = [
+  ['heavy', 'Тяжёлая'],
+  ['big', 'Большая'],
+  ['fragile', 'Хрупкая'],
+  ['urgent', 'Срочно'],
+  ['call', 'Позвонить'],
+  ['sign', 'Под подпись'],
+];
+const TAG_NAME = new Map(TAGS);
+/** "тяжёлая, большая, звонить после 12": the marks and the comment of a parcel in words, '' when there are none. */
+const tagText = (p) => [...(p.tags || []).map((t) => (TAG_NAME.get(t) || '').toLowerCase()).filter(Boolean), (p.memo || '').trim()].filter(Boolean).join(', ');
+/** The marks of a parcel as small chips; null when it has none. */
+function tagChips(p) {
+  const list = (p.tags || []).filter((t) => TAG_NAME.has(t));
+  const memo = (p.memo || '').trim();
+  if (!list.length && !memo) return null;
+  return h('span', { class: 'tags' }, ...list.map((t) => h('span', { class: 'tag t-' + t }, TAG_NAME.get(t))), memo ? h('span', { class: 'tag memo' }, memo) : null);
+}
+/** The sheet where the marks and a comment are put on a parcel. */
+function openTags(p, after = null) {
+  const chosen = new Set(p.tags || []);
+  const memo = h('textarea', { class: 'input', id: 'tag-memo', rows: '2', maxlength: '140', placeholder: 'например, оставить у соседа из кв. 5' });
+  memo.value = p.memo || '';
+  const save = () => {
+    p.tags = TAGS.map(([id]) => id).filter((id) => chosen.has(id));
+    p.memo = memo.value.trim();
+    if (!p.tags.length) delete p.tags;
+    if (!p.memo) delete p.memo;
+    commit();
+  };
+  const chips = h(
+    'div',
+    { class: 'tag-pick', role: 'group', 'aria-label': 'Метки пачки' },
+    ...TAGS.map(([id, name]) =>
+      h('button', {
+        type: 'button',
+        class: 'tag-btn t-' + id,
+        'aria-pressed': String(chosen.has(id)),
+        onclick: (e) => {
+          if (chosen.has(id)) chosen.delete(id);
+          else chosen.add(id);
+          e.currentTarget.setAttribute('aria-pressed', String(chosen.has(id)));
+          save();
+        },
+      }, name),
+    ),
+  );
+  memo.addEventListener('input', save);
+  openSheet({
+    title: `Пачка ${p.no}: метки`,
+    body: [
+      h('p', { class: 'hint' }, label(p)),
+      chips,
+      h('div', { class: 'field' }, h('label', { for: 'tag-memo' }, 'Комментарий'), memo),
+      h('button', { class: 'btn primary wide', type: 'button', onclick: () => { closeSheet(); if (after) after(); } }, 'Готово'),
+    ],
+    closed: save,
+  });
+}
+/** "Район 1250 · Иван, куча 1": whose a point is, for every point, not only the strangers. */
+function zoneLine(x) {
+  if (!x.zone) return h('div', { class: 'zone-line none' }, h('b', null, '✕'), h('span', null, x.rough ? 'Район не знаю: метка примерная' : 'Ни в один из районов'));
+  const name = zoneTitle(x.zone);
+  const words = name.toLowerCase() === ('район ' + x.zone).toLowerCase() ? `Район ${x.zone}` : `Район ${x.zone} · ${name}`;
+  const mine = db.isHome(x.zone);
+  return h('div', { class: 'zone-line z' + db.markOf(x.zone) }, h('b', null, db.markOf(x.zone)), h('span', null, words + `, куча ${db.markOf(x.zone)}` + (db.sorting ? '' : mine ? ' · твой' : ' · не твой')));
+}
 const poolParcels = () => state.parcels.filter((p) => p.st === 'pool');
 const runParcels = () => state.parcels.filter((p) => p.st !== 'pool');
 
@@ -1420,6 +1488,8 @@ function jobRow(job) {
   const side = p ? sideTone(p) : '';
   const whose = p ? sideText(p) : '';
   const toMap = p ? () => showParcel(p) : null;
+  // a parcel in hand gets its marks right here: heavy, big, a word for the door
+  const marks = p ? h('button', { class: 'job-act tagged' + (tagText(p) ? ' on' : ''), type: 'button', 'aria-label': `Метки пачки ${p.no}`, onclick: () => openTags(p) }, icon('tag', 18)) : null;
   return h(
     'div',
     { class: 'job ' + job.state + (job.state === 'ok' && job.far ? ' stranger' : '') },
@@ -1431,8 +1501,9 @@ function jobRow(job) {
       { class: 'job-text' + (p ? ' tap' : ''), onclick: toMap },
       h('div', { class: 'job-title' }, job.title),
       p ? h('div', { class: 'job-note' }, h('span', { class: 'side ' + side }, whose), job.note ? ' ' + job.note : null) : job.note ? h('div', { class: 'job-note' }, job.note) : null,
+      p ? tagChips(p) : null,
     ),
-    act,
+    marks || act ? h('div', { class: 'job-acts' }, marks, act) : null,
   );
 }
 
@@ -1732,6 +1803,10 @@ function ensureMap() {
     if (planTiles && map.hasLayer(planTiles) && planTiles.stale()) repaintPlan();
   });
   map.on('moveend', syncBase);
+  // the courier looks round the map while being led: it stops following him for a while ("где я" brings it back)
+  map.on('dragstart', () => {
+    if (nav) nav.pauseUntil = Date.now() + 20000;
+  });
   // a touch on a house shows whose it is; a touch on empty ground lets the house go
   map.on('click', (e) => {
     if (placing || pick || !plan || map.getZoom() < 16) return;
@@ -1759,7 +1834,7 @@ function showHouse(street, num, spot, { move = true } = {}) {
   // the ring stays on the building that was touched: one address may be written on several buildings
   const side = sideAt(lat, lon);
   const whose = !side.out ? '' : side.zone ? `дом района ${side.zone}, не твоего` : side.far ? 'дом не из твоего района' : 'дом за границей района';
-  found = { street, num, lat, lon, ring: spot, known: !!entry, out: side.out, whose };
+  found = { street, num, lat, lon, ring: spot, known: !!entry, out: side.out, whose, zone: entry ? entry.zone || '' : side.zone || '' };
   pick = null;
   if (tab !== 'map') setTab('map');
   if (!map) return;
@@ -1922,6 +1997,11 @@ function fitStops(stops) {
 
 function locate() {
   if (!ensureMap()) return;
+  if (nav && me) {
+    nav.pauseUntil = 0;
+    map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17));
+    return;
+  }
   if (!navigator.geolocation) {
     toast('В этом браузере нет геолокации', 'bad');
     return;
@@ -1949,12 +2029,15 @@ function drawMe() {
 const strangers = () => state.parcels.filter((p) => p.far && p.st !== 'done');
 
 function renderMap() {
+  if (nav && !navStop()) stopNav(); // the stop being led to was handed over or taken out of the run
   drawPins();
   renderPanel();
+  $('nav-bar').hidden = !nav;
+  $('find-btn').hidden = !!nav;
   // strangers usually lie off the picture of the district: the button counts them and brings them into view
   const n = strangers().length;
   const btn = $('far-btn');
-  btn.hidden = !n || !!placing || !!pick;
+  btn.hidden = !n || !!placing || !!pick || !!nav;
   btn.lastChild.textContent = `Не из района: ${n}`;
   btn.setAttribute('aria-label', `Не из твоего района: ${packs(n)}. Показать на карте`);
 }
@@ -2022,6 +2105,7 @@ function drawPins() {
     else pin(s, ['run'], String(s.no), 32, 800 - s.no); // the sooner the stop, the higher it lies in a pile of pins
   }
   if (shown) line(shown.stops.map((s) => [s.lat, s.lon]), true);
+  else if (nav && nav.route) line(nav.route.line, !!nav.route.straight); // while leading: only the way to the next stop
   else if (state.run) {
     const road = state.run.road && state.run.line && state.run.line.length > 1;
     line(road ? state.run.line : stops.filter((s) => !s.done).map((s) => [s.lat, s.lon]), !road);
@@ -2037,12 +2121,18 @@ function renderPanel() {
   const typing = document.activeElement && document.activeElement.classList.contains('want');
   if (typing && !placing && !pick && !found && !state.run) return;
 
+  if (nav && navStop()) {
+    navPanel(panel);
+    return;
+  }
+
   if (found && !placing) {
     const here = state.parcels.filter((p) => keyOf(p) === noteKey(found) && p.st !== 'done');
     const again = () => renderMap();
-    const info = [found.known ? '' : 'этого дома нет в базе района', found.whose, here.length ? `здесь ${packs(here.length)}` + (here.some((p) => p.st === 'run') ? ' из рейса' : ' из кучи') : ''].filter(Boolean).join(', ');
+    const info = [found.known ? '' : 'этого дома нет в базе района', found.zone ? '' : found.whose, here.length ? `здесь ${packs(here.length)}` + (here.some((p) => p.st === 'run') ? ' из рейса' : ' из кучи') : ''].filter(Boolean).join(', ');
     fill(panel,
       h('div', { class: 'panel-head' }, h('div', { class: 'panel-title' }, place(found)), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Закрыть', onclick: () => { found = null; renderMap(); } }, icon('close', 22))),
+      zoneLine(found),
       info ? h('p', { class: 'hint' }, info.charAt(0).toUpperCase() + info.slice(1)) : null,
       doorTags(found, here.map((p) => p.apt)),
       noteChip(found, again),
@@ -2081,7 +2171,7 @@ function renderPanel() {
     fill(panel, 
       h('p', { class: 'lead' }, left.length ? [h('b', null, `Рейс идёт: осталось ${addrs(left.length)}.`), ` Дальше ${place(left[0])}.`] : h('b', null, 'Всё отдано')),
       left.length ? noteChip(left[0], () => renderMap()) : null,
-      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => setTab('run') }, 'Открыть рейс'), left.length ? navLink(left[0], `Вести к №${NB}${left[0].no}`) : null),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => setTab('run') }, 'Открыть рейс'), left.length ? leadBtn(left[0], `Вести к №${NB}${left[0].no}`) : null),
     );
     return;
   }
@@ -2209,12 +2299,14 @@ function target(stop) {
   return doors.size === 1 ? [...doors.values()][0] : stop;
 }
 
+/** A house that is not in the run: Google Maps leads there. (A rough mark is given as the address itself.) */
 function navLink(stop, text = 'Вести') {
-  const to = target(stop);
-  // a rough mark is not where the house is: the navigator is given the address itself and finds the house
-  const byName = stop.rough && stop.num ? `${stop.street} ${stop.num}, ${[stop.pc, stop.city || db.city].filter(Boolean).join(' ')}` : '';
-  const where = byName ? encodeURIComponent(byName) : `${to.lat.toFixed(6)},${to.lon.toFixed(6)}`;
-  return h('a', { class: 'btn go', href: `https://www.google.com/maps/dir/?api=1&destination=${where}&travelmode=driving`, target: '_blank', rel: 'noopener' }, icon('nav', 20), text);
+  return h('a', { class: 'btn go', href: navHref(stop), target: '_blank', rel: 'noopener' }, icon('nav', 20), text);
+}
+
+/** A stop of the run: the app's own map leads there, and on from it after "Отдал". */
+function leadBtn(stop, text = 'Вести') {
+  return h('button', { class: 'btn go', type: 'button', onclick: () => { closeSheet(); startNav(stop.key); } }, icon('nav', 20), text);
 }
 
 /** The sheet of one point on the map: what lies there and what can be done with it. */
@@ -2225,6 +2317,8 @@ function openStop(key) {
   const stop = inRun || groupStops(poolParcels()).find((s) => s.key === key);
   if (!stop) return;
   const body = [];
+  // every point says whose it is: the district, its courier and the pile it goes to
+  body.push(zoneLine(stop));
   if (stop.far) {
     const whose = stop.zone ? `это район ${stop.zone}` + (db.routeOf(stop.zone) ? `, трасса ${db.routeOf(stop.zone)}` : '') : `${stop.rough ? 'примерно ' : ''}${far(db.distToHome(stop.lat, stop.lon))} от его границы`;
     body.push(h('p', { class: 'state bad' }, `Не из твоего района: ${whose}` + (stop.pc && stop.num ? `, ${pcText(stop.pc)}.` : '.')));
@@ -2240,10 +2334,13 @@ function openStop(key) {
         h(
           'div',
           { class: 'parcel' },
-          h('span', null, `Пачка ${p.no}` + (p.apt ? `, кв. ${p.apt}` : '') + doorText(p) + (p.st === 'done' ? ', отдана' : '')),
-          // the address of a parcel that stands only about where its house is can be set right here as well
-          p.rough && p.st !== 'done' ? fix(p) : null,
-          h('button', { class: 'job-act', type: 'button', onclick: () => { removeParcel(p.id); closeSheet(); commit(); toast(`Убрал: ${label(p)}`); } }, 'Убрать'),
+          h('span', { class: 'parcel-text' }, `Пачка ${p.no}` + (p.apt ? `, кв. ${p.apt}` : '') + doorText(p) + (p.st === 'done' ? ', отдана' : ''), tagChips(p)),
+          h('span', { class: 'job-acts' },
+            h('button', { class: 'job-act tagged' + (tagText(p) ? ' on' : ''), type: 'button', 'aria-label': `Метки пачки ${p.no}`, onclick: () => openTags(p, () => openStop(key)) }, icon('tag', 18)),
+            // the address of a parcel that stands only about where its house is can be set right here as well
+            p.rough && p.st !== 'done' ? fix(p) : null,
+            h('button', { class: 'job-act', type: 'button', onclick: () => { removeParcel(p.id); closeSheet(); commit(); toast(`Убрал: ${label(p)}`); } }, 'Убрать'),
+          ),
         ),
       ),
     ),
@@ -2252,7 +2349,7 @@ function openStop(key) {
   // a note belongs to a house, so a point without a house number cannot carry one
   if (stop.num) body.push(noteChip(stop, () => openStop(key)) || h('button', { class: 'link', type: 'button', onclick: () => openNote(stop, () => openStop(key)) }, 'Добавить заметку: код, подъезд, этаж'));
   if (inRun) {
-    body.push(h('div', { class: 'row' }, navLink(stop), inRun.done ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); deliver(key, false); } }, 'Вернуть в рейс') : h('button', { class: 'btn primary', type: 'button', onclick: () => { closeSheet(); deliver(key, true); } }, 'Отдал')));
+    body.push(h('div', { class: 'row' }, inRun.done ? navLink(stop) : leadBtn(stop), inRun.done ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); deliver(key, false); } }, 'Вернуть в рейс') : h('button', { class: 'btn primary', type: 'button', onclick: () => { closeSheet(); deliver(key, true); } }, 'Отдал')));
   } else if (!state.run) {
     body.push(h('button', { class: 'btn primary wide', type: 'button', onclick: () => { closeSheet(); startPick([stop.lat, stop.lon]); } }, `Собрать ${packs(state.settings.want)} вокруг этого адреса`));
   }
@@ -2322,20 +2419,26 @@ const roadStop = (s) => ({ lat: s.lat, lon: s.lon, street: s.street || '' });
  * Put the stops that are still to do in order. Straight-line distances give the first answer at once;
  * then the roads of the district, on the phone: one-way streets, turns, turning back, and the side of the street
  * each house is on. Nothing about the stops is sent anywhere.
+ * The first state.run.fixed stops still to do are the courier's own choice (the nearest first, the big boxes
+ * next...): they stay as they are, and the rest is worked out to follow on from the last of them.
  *   from  - [lat, lon] to start from (the courier's position)
- *   first - key of the stop that has to be first
  *   keep  - true: do not reorder, only redraw the road for the present order
  */
-async function reroute({ from = null, first = '', keep = false } = {}) {
+async function reroute({ from = null, keep = false } = {}) {
   if (!state.run) return;
   const token = ++routeToken;
-  let todo = runStops().filter((s) => !s.done);
-  if (first) todo = [...todo.filter((s) => s.key === first), ...todo.filter((s) => s.key !== first)];
-  const all = [...(from ? [from] : []), ...todo.map((s) => [s.lat, s.lon])];
-  const solve = (M) => {
-    if (keep) return todo;
-    const order = from ? optimizeOrder(M, true).slice(1).map((i) => i - 1) : optimizeOrder(M, !!first);
-    return order.map((i) => todo[i]);
+  const todo = runStops().filter((s) => !s.done);
+  const fixed = keep ? todo.length : Math.min(state.run.fixed || 0, todo.length);
+  const head = todo.slice(0, fixed);
+  const rest = todo.slice(fixed);
+  const last = head.length ? head[head.length - 1] : null;
+  // where the stops that are free to move are worked out from: the last one put by hand, or the courier
+  const anchor = last ? [last.lat, last.lon] : from;
+  const straightRest = () => {
+    if (rest.length < 2 && !anchor) return rest;
+    const pts = rest.map((s) => [s.lat, s.lon]);
+    const order = anchor ? optimizeOrder(matrixOf([anchor, ...pts]), true).slice(1).map((i) => i - 1) : optimizeOrder(matrixOf(pts), false);
+    return order.map((i) => rest[i]);
   };
   const through = (stops) => [...(from ? [from] : []), ...stops.map((s) => [s.lat, s.lon])];
   const set = (stops, extra) => {
@@ -2345,24 +2448,64 @@ async function reroute({ from = null, first = '', keep = false } = {}) {
     commit();
   };
 
-  let ordered = solve(matrixOf(all));
+  let ordered = [...head, ...straightRest()];
   set(ordered, { line: null, road: false, meters: pathLength(through(ordered)) });
 
   if (!todo.length || todo.length > 150) return;
   const graph = await loadRoads();
   if (!graph || token !== routeToken || !state.run) return;
   try {
-    const base = keep ? ordered : todo;
-    const list = base.map(roadStop);
     const start = from ? { here: from } : null;
-    const p = await graph.plan(list, start, { keep, first: first && !keep ? 0 : -1 });
+    let p, list;
+    if (!keep && !fixed) {
+      // all free: the order and the way of coming to every house are chosen together
+      list = todo.map(roadStop);
+      p = await graph.plan(list, start, {});
+      ordered = p.order.map((i) => todo[i]);
+    } else {
+      if (!keep && rest.length) {
+        const free = await graph.plan(rest.map(roadStop), anchor ? { here: anchor } : null, {});
+        ordered = [...head, ...free.order.map((i) => rest[i])];
+      }
+      list = ordered.map(roadStop);
+      p = await graph.plan(list, start, { keep: true });
+    }
     if (token !== routeToken || !state.run) return;
-    ordered = p.order.map((i) => base[i]);
     const { line, meters } = roadLine(graph, p, list, start);
     set(ordered, { line, road: true, meters });
   } catch (e) {
     console.warn('roads', e);
   }
+}
+
+/**
+ * The courier puts a stop where he wants it among those still to do: `to` counts from 0, the next stop.
+ * Everything up to it becomes his own order; the stops after it are worked out again to follow on.
+ */
+function moveStop(key, to) {
+  if (!state.run) return;
+  const todo = runStops().filter((s) => !s.done).map((s) => s.key);
+  const from = todo.indexOf(key);
+  if (from < 0) return;
+  to = Math.max(0, Math.min(todo.length - 1, to));
+  todo.splice(from, 1);
+  todo.splice(to, 0, key);
+  // a stop brought in among those already put by hand pushes them down, and they stay his
+  const was = state.run.fixed || 0;
+  const fixed = Math.min(Math.max(to + 1, was + (from >= was && to < was ? 1 : 0)), todo.length);
+  expanded = key;
+  applyOrder(todo, { line: null, road: false, fixed });
+  commit();
+  reroute();
+}
+
+/** Let go of the courier's own order: the whole run is worked out again. */
+function freeOrder() {
+  if (!state.run) return;
+  state.run = { ...state.run, fixed: 0 };
+  commit();
+  reroute();
+  toast('Порядок посчитан заново для всех адресов', 'good');
 }
 
 // ---------- the heap sorted into piles: the order of each district from the depot ----------
@@ -2437,7 +2580,7 @@ function openPiles(id = '') {
         `${zoneTitle(cur)} (${db.markOf(cur)}): ${packs(n)}. Старт со склада ${db.depot ? db.depot.name : ''}.`,
         `Первая точка для Buttermile: ${place(first)}, Warszawa`,
         'Порядок (№1 в начале буса у кабины, последний у двери):',
-        ...stops.map((s, i) => `${i + 1}. ${place(s)} (${s.parcels.map((p) => '№' + p.no).join(', ')})`),
+        ...stops.map((s, i) => `${i + 1}. ${place(s)} (${s.parcels.map((p) => '№' + p.no + (tagText(p) ? ': ' + tagText(p) : '')).join(', ')})`),
       ].join('\n');
       try {
         if (navigator.share) await navigator.share({ text });
@@ -2465,6 +2608,7 @@ function openPiles(id = '') {
           { class: 'pile-text' },
           h('b', null, place(s)),
           h('small', null, packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '')).join(', ') + (s.rough ? ' · метка примерная' : '')),
+          stopTags(s),
           i === 0 ? h('span', { class: 'pile-tag' }, 'в начало буса, к кабине') : i === stops.length - 1 && stops.length > 1 ? h('span', { class: 'pile-tag door' }, 'к задней двери') : null,
           across.includes(i) ? h('span', { class: 'pile-tag across' }, 'дом через дорогу: перейди по переходу') : null,
         ),
@@ -2489,13 +2633,32 @@ function openPiles(id = '') {
 }
 
 function deliver(key, yes) {
+  // the courier's own order counts among the stops still to do: it shrinks and grows with them
+  const at = runStops().filter((s) => !s.done).findIndex((s) => s.key === key);
+  const fixed = state.run.fixed || 0;
+  if (yes && at >= 0 && at < fixed) state.run.fixed = fixed - 1;
+  if (!yes && fixed) state.run.fixed = fixed + 1; // a stop given back comes first among those to do
   for (const p of state.parcels) if (p.st !== 'pool' && keyOf(p) === key) p.st = yes ? 'done' : 'run';
+  // handed over the stop being led to: the leading turns to the next stop before the screens are drawn again
+  const leading = yes && nav && nav.key === key;
+  const next = leading ? runStops().find((s) => !s.done) || null : null;
+  if (leading && next) nav.key = next.key;
   expanded = '';
   signal('done');
   commit();
   if (yes && tab === 'run') $('run').scrollTo({ top: 0 });
   if (yes && runStops().every((s) => s.done)) toast('Всё отдано. Заверши рейс и бери следующие пачки.', 'good');
   reroute({ keep: true }); // the road and its length now cover only what is left
+  // and leads on to it at once
+  if (leading) {
+    if (next) {
+      startNav(next.key);
+      toast(`Дальше №${NB}${next.no}: ${place(next)}`, 'good');
+    } else {
+      stopNav();
+      speak('Всё отдано');
+    }
+  }
 }
 
 function fromMe() {
@@ -2516,9 +2679,248 @@ function fromMe() {
   );
 }
 
+// ---------- leading the van to the next stop, on the app's own map ----------
+// The way is worked out on the phone over the roads of the district, from where the van is and the way it faces.
+// The screen stays on, a banner says the next turn, a voice says it too. "Отдал" leads on to the next stop.
+
+let nav = null; // { key, route, watch, said, arrived, routeAt, pauseUntil, heading, busy }
+let navWake = null;
+const NAV_OFF = 40; // metres off the way before it is worked out again
+const TURN_WORDS = { left: 'налево', right: 'направо', 'slight-left': 'левее', 'slight-right': 'правее', straight: 'прямо', back: 'развернись', arrive: 'приехали' };
+
+const navStop = () => (nav ? runStops().find((s) => s.key === nav.key && !s.done) || null : null);
+/** "Направо на Czerniakowska" */
+const turnText = (st) => {
+  const w = TURN_WORDS[st.kind] || 'прямо';
+  const say = w.charAt(0).toUpperCase() + w.slice(1);
+  return st.kind === 'arrive' || st.kind === 'back' || !st.name ? say : `${say} на ${st.name}`;
+};
+const navMeters = (m) => (m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)}${NB}м` : `${(m / 1000).toFixed(1).replace('.', ',')}${NB}км`);
+/** For saying aloud: the distance rounded the way a person says it. */
+const sayMeters = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} километра` : `${m >= 200 ? Math.round(m / 100) * 100 : Math.round(m / 50) * 50 || 50} метров`);
+
+function speak(text) {
+  if (state.settings.voice === false || !('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ru-RU';
+    u.rate = 1.05;
+    speechSynthesis.speak(u);
+  } catch {}
+}
+
+async function navWakeOn() {
+  try {
+    if (navigator.wakeLock && !navWake && !document.hidden) navWake = await navigator.wakeLock.request('screen');
+    if (navWake) navWake.addEventListener('release', () => (navWake = null), { once: true });
+  } catch {
+    navWake = null;
+  }
+}
+
+/** Start leading to a stop of the run (the next one when no key is given). */
+function startNav(key = '') {
+  const stops = runStops().filter((s) => !s.done);
+  const stop = stops.find((s) => s.key === key) || stops[0];
+  if (!stop) return;
+  if (!navigator.geolocation) {
+    toast('В этом браузере нет геолокации: веду через Google Maps', 'bad');
+    window.open(navHref(stop), '_blank', 'noopener');
+    return;
+  }
+  const watch = nav ? nav.watch : navigator.geolocation.watchPosition(onNavFix, onNavError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+  nav = { key: stop.key, route: null, watch, said: new Set(), arrived: false, routeAt: 0, pauseUntil: 0, heading: nav ? nav.heading : null, busy: false };
+  navWakeOn();
+  loadRoads();
+  found = null;
+  pick = null;
+  if (tab !== 'map') setTab('map');
+  else renderMap();
+  if (me && Date.now() - me.t < 20000) {
+    planNav();
+    if (map) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17));
+  } else toast('Ищу, где ты');
+  speak(`Едем: ${place(stop)}`);
+}
+
+function stopNav() {
+  if (!nav) return;
+  if (nav.watch != null) navigator.geolocation.clearWatch(nav.watch);
+  nav = null;
+  if (navWake) navWake.release().catch(() => {});
+  navWake = null;
+  try {
+    speechSynthesis.cancel();
+  } catch {}
+  renderMap();
+}
+
+function onNavError(e) {
+  if (!nav) return;
+  toast(e && e.code === 1 ? 'Сайту закрыта геолокация: разреши её, чтобы вести по карте' : 'Не вижу, где ты: проверь GPS', 'bad');
+}
+
+function onNavFix(pos) {
+  if (!nav) return;
+  const c = pos.coords;
+  const prev = me;
+  me = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, t: Date.now() };
+  // which way the van faces: the phone says it when moving; else it is told by the last two points
+  if (Number.isFinite(c.heading) && c.speed > 1.5) nav.heading = c.heading;
+  else if (prev) {
+    const dx = (me.lon - prev.lon) * 111320 * Math.cos((me.lat * Math.PI) / 180), dy = (me.lat - prev.lat) * 110574;
+    if (Math.hypot(dx, dy) > 8) nav.heading = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+  }
+  if (map) {
+    drawMe();
+    if (Date.now() > nav.pauseUntil) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17), { animate: true });
+  }
+  const off = nav.route ? progressOn(nav.route, me).off : Infinity;
+  if (!nav.route || (off > NAV_OFF + Math.min(me.acc || 0, 40) && Date.now() - nav.routeAt > 4000)) planNav();
+  else updateNav();
+}
+
+/** Work out the way from where the van is to the stop being led to. */
+async function planNav() {
+  const stop = navStop();
+  if (!nav || !stop || !me || nav.busy) return;
+  nav.busy = true;
+  const to = target(stop);
+  const goal = { lat: to.lat, lon: to.lon, street: stop.street || '' };
+  let r = null;
+  try {
+    const graph = await loadRoads();
+    if (graph) r = graph.drive([me.lat, me.lon], nav.heading, goal);
+  } catch (e) {
+    console.warn('nav', e);
+  }
+  if (!nav) return;
+  nav.busy = false;
+  if (!r) {
+    const d = dist([me.lat, me.lon], [goal.lat, goal.lon]);
+    r = { line: [[me.lat, me.lon], [goal.lat, goal.lon]], meters: d, seconds: d / 6, steps: [{ m: d, kind: 'arrive', name: '' }], straight: true };
+  }
+  // metres along the line at every point, for telling how far along it the van is
+  const cum = [0];
+  for (let i = 1; i < r.line.length; i++) cum.push(cum[i - 1] + dist(r.line[i - 1], r.line[i]));
+  const scale = cum[cum.length - 1] / (r.meters || 1);
+  r.cum = cum;
+  r.steps = r.steps.map((s) => ({ ...s, m: s.m * (scale || 1) }));
+  r.meters = cum[cum.length - 1];
+  const again = !!nav.route;
+  nav.route = r;
+  nav.routeAt = Date.now();
+  nav.said = new Set();
+  drawPins();
+  updateNav();
+  if (again && !nav.arrived) speak('Маршрут пересчитан');
+}
+
+/** Where on the way the van is: { along: metres from the start of the way, off: metres away from it } */
+function progressOn(route, at) {
+  const KX = 111320 * Math.cos((at.lat * Math.PI) / 180), KY = 110574;
+  let best = { along: 0, off: Infinity };
+  for (let i = 1; i < route.line.length; i++) {
+    const [a0, o0] = route.line[i - 1], [a1, o1] = route.line[i];
+    const ax = (o0 - at.lon) * KX, ay = (a0 - at.lat) * KY, bx = (o1 - at.lon) * KX, by = (a1 - at.lat) * KY;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2));
+    const off = Math.hypot(ax + t * dx, ay + t * dy);
+    if (off < best.off) best = { along: route.cum[i - 1] + t * Math.sqrt(L2), off };
+  }
+  return best;
+}
+
+/** The banner and the voice, after every new position. */
+function updateNav() {
+  const stop = navStop();
+  const bar = $('nav-bar');
+  if (!nav || !stop || !nav.route || !bar) return;
+  const r = nav.route;
+  const { along } = me ? progressOn(r, me) : { along: 0 };
+  const k = r.steps.findIndex((s) => s.m > along + 4);
+  const step = r.steps[k < 0 ? r.steps.length - 1 : k];
+  const toStep = Math.max(0, step.m - along);
+  const left = Math.max(0, r.meters - along);
+  const straight = me ? dist([me.lat, me.lon], [stop.lat, stop.lon]) : Infinity;
+  if (!nav.arrived && (straight < 30 || (step.kind === 'arrive' && toStep < 20))) {
+    nav.arrived = true;
+    signal('ok');
+    speak(`Приехали. ${place(stop)}`);
+    renderPanel();
+  }
+  if (nav.arrived) {
+    fill(bar, h('div', { class: 'nav-turn arrive' }, icon('go-arrive', 40)), h('div', { class: 'nav-words' }, h('b', null, 'На месте'), h('span', null, place(stop))));
+  } else if (r.straight) {
+    fill(bar, h('div', { class: 'nav-turn' }, icon('nav', 36)), h('div', { class: 'nav-words' }, h('b', null, navMeters(straight)), h('span', null, 'Дорогу не нашёл: держи к дому по карте')));
+  } else {
+    fill(bar, h('div', { class: 'nav-turn' }, icon('go-' + step.kind, 40)), h('div', { class: 'nav-words' }, h('b', null, navMeters(toStep)), h('span', null, turnText(step))));
+    // the voice: once from afar, once just before the turn
+    const id = k + ':' + Math.round(step.m);
+    if (step.kind !== 'arrive') {
+      if (toStep <= 45 && !nav.said.has(id + 'n')) {
+        nav.said.add(id + 'n');
+        nav.said.add(id + 'f');
+        speak(turnText(step));
+      } else if (toStep <= 300 && toStep > 90 && !nav.said.has(id + 'f')) {
+        nav.said.add(id + 'f');
+        speak(`Через ${sayMeters(toStep)} ${turnText(step).toLowerCase()}`);
+      }
+    }
+  }
+  const sec = r.seconds && r.meters ? (r.seconds * left) / r.meters : left / 7;
+  const out = $('nav-left');
+  if (out) out.textContent = `Осталось ${navMeters(left)}, около ${Math.max(1, Math.round(sec / 60))}${NB}мин`;
+}
+
+/** Google Maps, for when the app's own leading is not wanted. */
+function navHref(stop) {
+  const to = target(stop);
+  const byName = stop.rough && stop.num ? `${stop.street} ${stop.num}, ${[stop.pc, stop.city || db.city].filter(Boolean).join(' ')}` : '';
+  const where = byName ? encodeURIComponent(byName) : `${to.lat.toFixed(6)},${to.lon.toFixed(6)}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${where}&travelmode=driving`;
+}
+
+/** The panel under the map while leading: the stop, what to hand over there, and "Отдал". */
+function navPanel(panel) {
+  const stop = navStop();
+  const parcels = stop.parcels.filter((p) => p.st !== 'done');
+  const voice = state.settings.voice !== false;
+  const left = runStops().filter((s) => !s.done).length;
+  fill(
+    panel,
+    h('div', { class: 'nav-head' }, h('span', { class: 'nav-no' }, String(stop.no)), h('div', { class: 'nav-addr' }, h('b', null, place(stop)), h('small', { id: 'nav-left' }, nav.route ? '' : 'Считаю дорогу'))),
+    h('p', { class: 'hint' }, parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (left > 1 ? ` · после него ещё ${addrs(left - 1)}` : ' · последний адрес')),
+    stopTags(stop),
+    stop.num ? noteChip(stop, () => renderPanel()) : null,
+    h('div', { class: 'row nav-row' },
+      h('button', { class: 'btn go nav-done', type: 'button', onclick: () => deliver(stop.key, true) }, icon('check', 22), left > 1 ? 'Отдал, дальше' : 'Отдал'),
+      h('button', { class: 'btn', type: 'button', onclick: stopNav }, 'Стоп'),
+    ),
+    h('div', { class: 'nav-foot' },
+      h('button', { class: 'link', type: 'button', 'aria-pressed': String(voice), onclick: () => { state.settings.voice = !voice; store.save(state); if (!voice) speak('Голос включён'); else speechSynthesis.cancel(); renderPanel(); } }, icon(voice ? 'sound' : 'mute', 18), voice ? 'Голос включён' : 'Голос выключен'),
+      h('a', { class: 'link', href: navHref(stop), target: '_blank', rel: 'noopener' }, 'Google Maps'),
+    ),
+  );
+  updateNav();
+}
+
+/** The marks of all the parcels of a stop still to hand over, as chips. */
+function stopTags(s) {
+  const tags = new Set();
+  const memos = [];
+  for (const p of s.parcels) {
+    if (p.st === 'done') continue;
+    for (const t of p.tags || []) tags.add(t);
+    if (p.memo) memos.push(s.parcels.length > 1 ? `№${p.no}: ${p.memo}` : p.memo);
+  }
+  return tagChips({ tags: [...tags], memo: memos.join('; ') });
+}
+
 function reverseRun() {
   const todo = runStops().filter((s) => !s.done).map((s) => s.key).reverse();
-  applyOrder(todo, { line: null, road: false });
+  applyOrder(todo, { line: null, road: false, fixed: 0 });
   commit();
   reroute({ keep: true });
 }
@@ -2532,6 +2934,7 @@ function finishRun() {
     text: back ? `Отдано: ${packs(gone)}. Не отдано: ${packs(back)}, они вернутся в кучу, их можно взять в следующий рейс.` : `Отдано: ${packs(gone)}. Список рейса очистится.`,
     yes: 'Завершить рейс',
     then: () => {
+      stopNav();
       state.parcels = state.parcels.filter((p) => p.st !== 'done');
       for (const p of state.parcels) if (p.st === 'run') p.st = 'pool';
       state.run = null;
@@ -2603,14 +3006,17 @@ function renderRun() {
       h('div', { class: 'next-top' }, h('div', { class: 'next-no' }, String(s.no)), h('div', null, h('div', { class: 'next-addr' }, place(s)), h('div', { class: 'next-meta' }, meta(s)), alien(s))),
       doorTags(s, flats(s)),
       s.num ? noteChip(s, again) : null,
-      h('div', { class: 'row' }, navLink(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
+      stopTags(s),
+      h('div', { class: 'row' }, leadBtn(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
       setRight(s),
       s.num && !noteOf(s) ? addNote(s) : null,
     );
 
+  const fixed = Math.min(state.run.fixed || 0, todo.length);
   const item = (s) => {
     const open = expanded === s.key;
     const note = s.num ? noteOf(s) : '';
+    const at = todo.indexOf(s); // place among the stops still to do, 0 being the next one
     const main = [
       h(
         'button',
@@ -2618,6 +3024,7 @@ function renderRun() {
         h('span', { class: 'stop-addr' }, place(s)),
         h('span', { class: 'stop-meta' }, meta(s)),
         alien(s),
+        s.done ? null : stopTags(s),
         note && !open ? h('span', { class: 'stop-key' }, icon('key', 16), note) : null,
       ),
     ];
@@ -2627,11 +3034,19 @@ function renderRun() {
       if (s.num) main.push(noteChip(s, again) || addNote(s));
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
       else {
-        main.push(h('div', { class: 'stop-act' }, navLink(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')));
-        main.push(h('button', { class: 'link', type: 'button', onclick: () => { expanded = ''; reroute({ first: s.key }); toast(`Начинаю с ${place(s)}`, 'good'); } }, 'Начать с этого адреса'));
+        main.push(h('div', { class: 'stop-act' }, leadBtn(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')));
+        // the courier's own order: this stop goes where he wants it, the stops after it are worked out again
+        main.push(h('div', { class: 'stop-move', role: 'group', 'aria-label': 'Порядок' },
+          h('button', { class: 'tool', type: 'button', disabled: at === 0, onclick: () => moveStop(s.key, 0) }, icon('first', 18), 'Следующим'),
+          // the stops he has put in place stay first, this one goes right after them: the nearest, then the big boxes
+          h('button', { class: 'tool', type: 'button', disabled: !fixed || at < fixed, onclick: () => moveStop(s.key, fixed) }, icon('down', 18), fixed ? `За моими, №${NB}${done.length + fixed + 1}` : 'За моими'),
+          h('button', { class: 'tool', type: 'button', disabled: at <= 0, onclick: () => moveStop(s.key, at - 1) }, icon('up', 18), 'Выше'),
+          h('button', { class: 'tool', type: 'button', disabled: at >= todo.length - 1, onclick: () => moveStop(s.key, at + 1) }, icon('down', 18), 'Ниже'),
+        ));
       }
     }
-    return h('li', { class: 'stop' + (s.done ? ' done' : '') }, h('div', { class: 'stop-no' }, s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main));
+    const mine = !s.done && at >= 0 && at < fixed;
+    return h('li', { class: 'stop' + (s.done ? ' done' : '') + (mine ? ' mine' : '') }, h('div', { class: 'stop-no' }, s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main));
   };
   const tool = (ico, text, fn) => h('button', { class: 'tool', type: 'button', onclick: fn }, icon(ico, 18), text);
   const share = stops.length ? Math.round((done.length / stops.length) * 100) : 0;
@@ -2644,6 +3059,9 @@ function renderRun() {
       h('div', { class: 'bar' + (todo.length ? '' : ' full'), role: 'progressbar', 'aria-label': 'Сколько адресов отдано', 'aria-valuemin': '0', 'aria-valuemax': String(stops.length), 'aria-valuenow': String(done.length) }, h('i', { style: `width: ${share}%` })),
       h('p', { class: 'hint' }, todo.length ? `Осталось ${addrs(todo.length)}, ${packs(left)}.${way}` : `Отдано ${packs(runParcels().length)} на ${onAddrs(done.length)}.`),
       todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); })) : null,
+      fixed && todo.length > 1
+        ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
+        : todo.length > 2 ? h('p', { class: 'hint' }, 'Свой порядок: открой адрес и нажми «Следующим». Следующие свои ставь кнопкой «За моими». Остальные адреса приложение посчитает после них.') : null,
       todo.length ? null : h('button', { class: 'btn go wide', type: 'button', onclick: finishRun }, 'Завершить рейс'),
     ),
     todo.length ? hero(todo[0]) : null,
@@ -3041,7 +3459,7 @@ async function askVersion() {
   freshen();
 }
 
-const idle = () => !sheetOpen() && !placing && !pick && !busy && !queue.length && !looking && !retrying;
+const idle = () => !sheetOpen() && !placing && !pick && !busy && !queue.length && !looking && !retrying && !nav;
 
 /** Reload into the newer build when that disturbs nothing: the app has just been left or come back to. */
 function freshen() {
@@ -3115,6 +3533,7 @@ function bind() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopCamera();
     else if (tab === 'scan') startCamera();
+    if (!document.hidden && nav) navWakeOn(); // the lock of the screen is let go while the app is hidden
     if (!document.hidden) {
       retryAway();
       askVersion();
