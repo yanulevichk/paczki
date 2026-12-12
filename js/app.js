@@ -19,7 +19,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 17;
+const VERSION = 18;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -3224,18 +3224,22 @@ function renderRun() {
       h('div', { class: 'run-top' }, h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'), h('span', { class: 'run-count' }, `отдано ${given} из ${stops.length}` + (failedN ? `, не отдано ${failedN}` : ''))),
       h('div', { class: 'bar' + (todo.length ? '' : ' full'), role: 'progressbar', 'aria-label': 'Сколько адресов отдано', 'aria-valuemin': '0', 'aria-valuemax': String(stops.length), 'aria-valuenow': String(done.length) }, h('i', { style: `width: ${share}%` })),
       h('p', { class: 'hint' }, todo.length ? `Осталось ${addrs(todo.length)}, ${packs(left)}.${way}` : `Отдано ${packs(runParcels().length)} на ${onAddrs(done.length)}.`),
-      todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); })) : null,
-      fixed && todo.length > 1
-        ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
-        : todo.length > 2 ? h('p', { class: 'hint' }, 'Свой порядок: открой адрес и нажми «Следующим». Следующие свои ставь кнопкой «За моими». Остальные адреса приложение посчитает после них.') : null,
       todo.length ? null : h('button', { class: 'btn go wide', type: 'button', onclick: finishRun }, 'Завершить рейс'),
-      h('button', { class: 'link', type: 'button', onclick: openReport }, icon('list', 18), 'Отчёт за день'),
     ),
+    // the next stop first, where the eye lands: the rest of the tools come after it
     todo.length ? hero(todo[0]) : null,
+    todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); })) : null,
+    fixed && todo.length > 1
+      ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
+      : null,
     todo.length > 1 ? h('ol', { class: 'stops' }, todo.slice(1).map(item)) : null,
+    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Свой порядок: открой адрес и нажми «Следующим». Следующие свои ставь кнопкой «За моими». Остальные адреса приложение посчитает после них.') : null,
     done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
     done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
-    todo.length ? h('div', { class: 'run-foot' }, h('button', { class: 'btn danger wide', type: 'button', onclick: finishRun }, 'Завершить рейс')) : null,
+    h('div', { class: 'run-foot' },
+      h('button', { class: 'btn wide', type: 'button', onclick: openReport }, icon('list', 20), 'Отчёт за день'),
+      todo.length ? h('button', { class: 'btn danger wide', type: 'button', onclick: finishRun }, 'Завершить рейс') : null,
+    ),
   );
 }
 
