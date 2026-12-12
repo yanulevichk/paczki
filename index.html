@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#0e0f11">
 <meta name="description" content="Снимай этикетки пачек, смотри их на карте района и бери те, что лежат ближе всего друг к другу.">
 <title>Пачки</title>
 <script>
@@ -11,9 +11,10 @@
 (function () {
   var t = null;
   try { t = localStorage.getItem('paczki.theme'); } catch (e) {}
-  if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  if (t === 'auto') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  else if (t !== 'light') t = 'dark'; // black with orange unless the courier chose otherwise
   document.documentElement.dataset.theme = t;
-  if (t === 'dark') document.querySelector('meta[name="theme-color"]').content = '#161a21';
+  document.querySelector('meta[name="theme-color"]').content = t === 'dark' ? '#0e0f11' : '#f2f3f5';
 })();
 </script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -22,13 +23,13 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Пачки">
-<link rel="preload" href="fonts/sofia-sans-condensed-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/golos-text-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 <link rel="stylesheet" href="styles.css">
 <!-- every module is asked for at once, not one after another as the imports are read: on a weak signal that is one wait, not five -->
 <link rel="modulepreload" href="js/app.js">
 <link rel="modulepreload" href="js/ui.js">
-    <link rel="modulepreload" href="js/access.js">
+<link rel="modulepreload" href="js/access.js">
 <link rel="modulepreload" href="js/addressdb.js">
 <link rel="modulepreload" href="js/matcher.js">
 <link rel="modulepreload" href="js/away.js">

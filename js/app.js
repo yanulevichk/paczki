@@ -19,7 +19,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 18;
+const VERSION = 19;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -59,7 +59,7 @@ function applyTheme() {
   const name = want === 'light' || want === 'dark' ? want : darkQuery && darkQuery.matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = name;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = name === 'dark' ? '#161a21' : '#ffffff';
+  if (meta) meta.content = name === 'dark' ? '#0e0f11' : '#f2f3f5';
   store.saveTheme(want);
   paintMap();
 }
@@ -2066,7 +2066,7 @@ function syncBase() {
 function paintMap() {
   if (!map) return;
   const dark = document.documentElement.dataset.theme === 'dark';
-  wash.setStyle({ fillColor: dark ? '#0c0f14' : '#eef1f5' });
+  wash.setStyle({ fillColor: dark ? '#0e0f11' : '#f2f3f5' });
   outline.setStyle({ color: dark ? '#ff8a33' : '#ff6a00' });
   neighbours.setStyle({ color: dark ? '#9aa4b2' : '#5b6675' });
   if (plan) {
@@ -3427,7 +3427,7 @@ function openSettings() {
       : null,
     block(
       'Вид',
-      seg('Тема', state.settings.theme, [['auto', 'Как в телефоне'], ['light', 'Светлая'], ['dark', 'Тёмная']], (v) => { state.settings.theme = v; store.save(state); applyTheme(); }),
+      seg('Тема', state.settings.theme, [['dark', 'Тёмная'], ['light', 'Светлая'], ['auto', 'Как в телефоне']], (v) => { state.settings.theme = v; store.save(state); applyTheme(); }),
       seg('Карта', state.settings.map === 'osm' ? 'osm' : 'plan', [['plan', 'Схема с номерами домов'], ['osm', 'Обычная карта']], (v) => { state.settings.map = v; store.save(state); syncBase(); syncLayerBtn(); }),
       h('p', { class: 'hint' }, 'Схема нарисована из данных OpenStreetMap и лежит в телефоне: на ней номер каждого дома, подъезды, шлагбаумы и проезды во дворах. Работает без интернета.'),
     ),
@@ -3933,6 +3933,12 @@ async function loadData(url, waits, onWait = null) {
 async function boot() {
   state = store.load();
   setSound(state.settings.sound);
+  // build 19 made black with orange the look of the app: a phone that only had the old default moves to it once
+  if (!state.settings.night) {
+    state.settings.night = true;
+    if (state.settings.theme === 'auto') state.settings.theme = 'dark';
+    store.save(state);
+  }
   applyTheme();
   try {
     const json = await loadData('./data/district.json', [900, 1800, 3000], () => {

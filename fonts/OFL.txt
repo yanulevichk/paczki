@@ -1,13 +1,7 @@
-Copyright 2019 The Sofia Sans Project Authors (https://github.com/lettersoup/Sofia-Sans)
+Copyright 2020 The Golos Project Authors (https://github.com/googlefonts/golos-text)
 
-The files in this folder are subsets of Sofia Sans Condensed in WOFF2 format.
+The files in this folder are subsets of Golos Text (variable, weights 400-900) in WOFF2 format.
 
-This Font Software is licensed under the SIL Open Font License, Version 1.1.
-This license is copied below, and is also available with a FAQ at:
-https://openfontlicense.org
-
-
------------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------
 

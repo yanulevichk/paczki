@@ -23,7 +23,7 @@ const fresh = () => ({
   //   ai - Claude at once; local - never Claude. shoot: the camera takes a label by itself when it sees its code.
   // voice: the leading to the next stop says the turns aloud
   // home: the districts entered; pass: the fingerprints of the pins they were entered with; names: own numbers of districts
-  settings: { want: 40, model: 'claude-opus-5-5', engine: 'auto', shoot: true, roads: true, theme: 'auto', sound: true, map: 'plan', voice: true },
+  settings: { want: 40, model: 'claude-opus-5-5', engine: 'auto', shoot: true, roads: true, theme: 'dark', sound: true, map: 'plan', voice: true },
 });
 
 export const store = {
@@ -53,7 +53,7 @@ export const store = {
   },
   saveTheme(name) {
     try {
-      if (name === 'light' || name === 'dark') localStorage.setItem(THEME, name);
+      if (name === 'light' || name === 'dark' || name === 'auto') localStorage.setItem(THEME, name);
       else localStorage.removeItem(THEME);
     } catch {}
   },
