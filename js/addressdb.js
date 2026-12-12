@@ -191,6 +191,21 @@ export class AddressDb {
     return Math.min(...this.zones.map((z) => distToPolygon([lat, lon], z.polygon)));
   }
 
+  /**
+   * The number a district goes by on this phone: its id, or the number the courier has put in its place
+   * in the settings (the depot renumbered 1250 as 3400). The id itself never changes: the pins and the
+   * parcels hold on to it.
+   */
+  numOf(id) {
+    return (this.labels && this.labels[id]) || id;
+  }
+
+  /** The id of a district by the number it goes by here, or by its id; '' when none. */
+  idOfNum(num) {
+    const z = this.zones.find((x) => this.numOf(x.id) === num) || this.zones.find((x) => x.id === num);
+    return z ? z.id : '';
+  }
+
   /** What is written on a parcel of a district when the heap is sorted ("1"), its id when nothing is set. */
   markOf(id) {
     const z = this.zones.find((x) => x.id === id);
@@ -200,7 +215,7 @@ export class AddressDb {
   /** "Иван", "район 3": the district in words. */
   nameOf(id) {
     const z = this.zones.find((x) => x.id === id);
-    return z ? z.name || 'район ' + (z.mark || z.id) : '';
+    return z ? z.name || 'район ' + (z.mark || this.numOf(z.id)) : '';
   }
 
   /** The courier has entered as the one who sorts the heap: every district of the base is theirs. */

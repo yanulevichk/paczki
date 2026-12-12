@@ -1227,3 +1227,48 @@ test('leading: the way to a stop ends at it, says its turns with street names, a
   assert.ok(miss <= 3, `no way found ${miss} times`);
   assert.ok((performance.now() - t0) / 120 < 60, 'a way takes well under a tenth of a second');
 });
+test('pins: every district opens with 1111 at first, a changed pin locks the old one out, the sorter has his own', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const A = await import('../js/access.js');
+  const file = JSON.parse(await readFile(new URL('../access.json', import.meta.url), 'utf8'));
+  for (const k of ['1240', '1250', '3', '4', 'all']) assert.ok(file.pins[k], 'the file has a pin for ' + k);
+  assert.ok(await A.pinOpens(file, ['1250'], '1111'));
+  assert.ok(await A.pinOpens(file, ['1250', '1240'], '1111'), 'two districts with one pin');
+  assert.ok(await A.pinOpens(file, [A.ALL], '1111'));
+  assert.ok(!(await A.pinOpens(file, ['1250'], '1112')));
+  assert.ok(!(await A.pinOpens(file, ['1250'], '111')), 'too short');
+  assert.ok(!(await A.pinOpens(file, ['1250'], 'abcd')));
+  assert.ok(!(await A.pinOpens(file, [], '1111')));
+  // the same pin gives another fingerprint in another district: one hash does not open them all
+  assert.notEqual(file.pins['1250'], file.pins['1240']);
+  const held = await A.entered(file, ['1250']);
+  assert.ok(!A.pinChanged(file, held));
+  const next = await A.withPins(file, ['1240', '1250', '3', '4', 'all'], { 1250: '4321' });
+  assert.ok(A.pinChanged(next, held), 'the phone that entered with 1111 is let out');
+  assert.ok(!A.pinChanged(next, await A.entered(file, ['1240'])), 'the other districts stay in');
+  assert.ok(await A.pinOpens(next, ['1250'], '4321'));
+  assert.ok(!(await A.pinOpens(next, ['1250'], '1111')));
+  assert.ok(!(await A.pinOpens(next, ['1250', '1240'], '4321')), 'both districts need their pins to match');
+  assert.equal(next.pins['1240'], file.pins['1240'], 'pins not named keep their fingerprints');
+  const again = JSON.parse(A.fileText(next));
+  assert.deepEqual(again, next, 'the text saved on GitHub reads back the same');
+  // a district the file does not know yet opens with the first pin
+  assert.ok(await A.pinOpens({ v: 1, pins: {} }, ['5'], A.FIRST_PIN));
+  assert.ok(!A.pinChanged(null, held), 'no file (no signal): nobody is let out');
+});
+
+test('a district can go by a new number on the phone, while the parcels and the pin hold on to its id', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { AddressDb } = await import('../js/addressdb.js');
+  const base = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')), ['1250']);
+  assert.equal(base.numOf('1250'), '1250');
+  base.labels = { 1250: '3400' };
+  assert.equal(base.numOf('1250'), '3400');
+  assert.equal(base.numOf('1240'), '1240');
+  assert.equal(base.idOfNum('3400'), '1250');
+  assert.equal(base.idOfNum('1250'), '1250');
+  assert.equal(base.nameOf('1250'), 'Иван');
+  base.labels = { 3: '3500' };
+  assert.equal(base.nameOf('3'), 'район 3', 'the pile mark stays what is written on the parcels');
+  assert.ok(base.isHome('1250'));
+});

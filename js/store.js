@@ -20,6 +20,7 @@ const fresh = () => ({
   // engine, for a label its codes do not settle: auto - the phone, Claude only when the phone is not sure;
   //   ai - Claude at once; local - never Claude. shoot: the camera takes a label by itself when it sees its code.
   // voice: the leading to the next stop says the turns aloud
+  // home: the districts entered; pass: the fingerprints of the pins they were entered with; names: own numbers of districts
   settings: { want: 40, model: 'claude-opus-5-5', engine: 'auto', shoot: true, roads: true, theme: 'auto', sound: true, map: 'plan', voice: true },
 });
 

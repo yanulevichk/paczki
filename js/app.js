@@ -11,6 +11,7 @@ import { aiRead, checkModel, warmLocalOcr, costOf, MODELS } from './ocr.js';
 import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
 import { registryFind, osmFind, osmAbout, photonFind } from './services.js';
 import { Roads } from './roads.js';
+import { ALL, FIRST_PIN, PIN_RE, accessKeys, pinOpens, entered, pinChanged, withPins, fileText } from './access.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
 import { play, wakeSound, setSound } from './sound.js';
@@ -18,7 +19,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 15;
+const VERSION = 16;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -151,17 +152,25 @@ function sideText(p) {
   const side = sideOf(p);
   // the one who sorts the heap wants to know whose pile it goes to
   if (db.sorting) return p.zone ? zoneTitle(p.zone) : 'Ни в один район';
-  if (side === 'home') return db.home.length > 1 && p.zone ? `Район ${p.zone}` : 'Твой район';
+  if (side === 'home') return db.home.length > 1 && p.zone ? `Район ${db.numOf(p.zone)}` : 'Твой район';
   if (side === 'edge') return 'У границы района';
-  return side === 'mate' ? `Не твой: район ${p.zone}` : 'Не твой район';
+  return side === 'mate' ? `Не твой: район ${db.numOf(p.zone)}` : 'Не твой район';
 }
 /** The colour of the emblem: a parcel of the other district is as little the courier's as one from across the town. */
 const sideTone = (p) => ({ home: 'home', edge: 'edge', mate: 'away', away: 'away' })[sideOf(p)];
 /** "Районы 1240 и 1250", "Район 1240": the courier's own. */
 const homeText = () => {
+  if (db.zones.length > 1 && !loggedIn()) return 'Не вошёл';
   if (db.sorting) return 'Сортирую все районы';
   const one = db.home.length === 1 && db.zones.find((z) => z.id === db.home[0]);
-  return (db.home.length > 1 ? 'Районы ' : 'Район ') + db.home.join(' и ') + (one && one.name ? ' · ' + one.name : '');
+  return (db.home.length > 1 ? 'Районы ' : 'Район ') + homeNums() + (one && one.name ? ' · ' + one.name : '');
+};
+/** "1250 и 1240": the courier's districts by the numbers they go by on this phone. */
+const homeNums = (ids = db.home) => ids.map((id) => db.numOf(id)).join(' и ');
+/** "Район 1250 · Иван", "Район 3": a district by its number here and the courier's name, when it has one. */
+const zoneLabel = (id) => {
+  const z = db.zones.find((v) => v.id === id);
+  return `Район ${db.numOf(id)}` + (z && z.name ? ' · ' + z.name : '');
 };
 /** "Иван", "Район 3": whose pile a parcel goes to, as the one who sorts says it. */
 const zoneTitle = (id) => {
@@ -241,8 +250,8 @@ function openTags(p, after = null) {
 /** "Район 1250 · Иван, куча 1": whose a point is, for every point, not only the strangers. */
 function zoneLine(x) {
   if (!x.zone) return h('div', { class: 'zone-line none' }, h('b', null, '✕'), h('span', null, x.rough ? 'Район не знаю: метка примерная' : 'Ни в один из районов'));
-  const name = zoneTitle(x.zone);
-  const words = name.toLowerCase() === ('район ' + x.zone).toLowerCase() ? `Район ${x.zone}` : `Район ${x.zone} · ${name}`;
+  const z = db.zones.find((v) => v.id === x.zone);
+  const words = z && z.name ? `Район ${db.numOf(x.zone)} · ${z.name}` : `Район ${db.numOf(x.zone)}`;
   const mine = db.isHome(x.zone);
   return h('div', { class: 'zone-line z' + db.markOf(x.zone) }, h('b', null, db.markOf(x.zone)), h('span', null, words + `, куча ${db.markOf(x.zone)}` + (db.sorting ? '' : mine ? ' · твой' : ' · не твой')));
 }
@@ -3238,9 +3247,20 @@ function openSettings() {
     db.zones.length > 1
       ? block(
           'Мой район',
-          h('p', { class: 'lead' }, Array.isArray(state.settings.home) ? db.sorting ? 'Ты вошёл как сортировщик всех районов.' : (db.home.length > 1 ? 'Ты вошёл в районы ' : 'Ты вошёл в район ') + db.home.join(' и ') + '.' : 'Ты ещё не вошёл: пока твоим считается район ' + db.home.join(' и ') + '.'),
-          h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, Array.isArray(state.settings.home) ? 'Войти в другой район' : 'Войти'),
+          h('p', { class: 'lead' }, loggedIn() ? db.sorting ? 'Ты вошёл как сортировщик всех районов.' : (db.home.length > 1 ? 'Ты вошёл в районы ' : 'Ты вошёл в район ') + homeNums() + '.' : 'Ты ещё не вошёл.'),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, loggedIn() ? 'Войти в другой район' : 'Войти'),
+            loggedIn() ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); logOut(); } }, 'Выйти') : null,
+          ),
           h('p', { class: 'hint' }, 'Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает. Пачки в куче общие: после входа в другой район они остаются, меняется только то, какие из них твои.'),
+        )
+      : null,
+    db.zones.length > 1 && loggedIn() ? numBlock(block) : null,
+    db.zones.length > 1 && loggedIn() && db.sorting
+      ? block(
+          'Пин-коды',
+          h('p', { class: 'hint' }, 'Ты сортировщик и управляешь пинами всех районов. Новый пин действует на всех телефонах через минуту после того, как сохранишь файл на GitHub. Кто вошёл со старым пином, того приложение выпустит и попросит новый.'),
+          h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); openPins(); } }, 'Сменить пин-коды'),
         )
       : null,
     block(
@@ -3325,7 +3345,7 @@ function openSettings() {
   body.push(
     block(
       '',
-      h('p', { class: 'hint' }, `В базе ${db.zones.length > 1 ? 'районы ' + db.zones.map((z) => z.id).join(' и ') : 'район ' + db.zones[0].id}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK и в двух поисках по OpenStreetMap (Nominatim, Photon). Пачки хранятся только в этом телефоне.`),
+      h('p', { class: 'hint' }, `В базе ${db.zones.length > 1 ? 'районы ' + homeNums(db.zones.map((z) => z.id)) : 'район ' + db.numOf(db.zones[0].id)}: ${streets}${NB}${plural(streets, ['улица', 'улицы', 'улиц'])}, ${houses}${NB}${plural(houses, ['дом', 'дома', 'домов'])}. Карта и адреса: © участники OpenStreetMap (ODbL), недостающие дома ищутся в государственном реестре GUGiK и в двух поисках по OpenStreetMap (Nominatim, Photon). Пачки хранятся только в этом телефоне.`),
     ),
   );
   openSheet({ title: 'Настройки', body });
@@ -3339,7 +3359,7 @@ function setHome(ids) {
   const same = ids.length === db.home.length && ids.every((id) => db.home.includes(id));
   const first = !Array.isArray(state.settings.home);
   state.settings.home = ids;
-  const said = (db.zones.length > 2 && ids.length === db.zones.length ? 'Ты сортируешь все районы.' : (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + ids.join(' и ') + '.') + (first ? ' Сменить можно в настройках.' : '');
+  const said = (db.zones.length > 2 && ids.length === db.zones.length ? 'Ты сортируешь все районы.' : (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + homeNums(ids) + '.') + (first ? ' Сменить можно в настройках.' : '');
   if (same) {
     store.save(state);
     if (first) toast(said, 'good');
@@ -3356,52 +3376,221 @@ function setHome(ids) {
 }
 const HELLO = 'paczki.hello';
 
-/**
- * The districts a typed line names: "1240" → ['1240'], "1240 1250" → both, in the order of the base.
- * [] when the line names none, or anything that is not a district of the base.
- */
-function zonesTyped(text) {
-  const words = String(text).split(/[^0-9A-Za-z]+/).filter(Boolean);
-  const known = db.zones.map((z) => z.id);
-  // a district answers to its number and to the mark written on its parcels ("1" is Иван's 1250)
-  const idOf = (w) => (known.includes(w) ? w : (db.zones.find((z) => z.mark === w) || {}).id || '');
-  const ids = words.map(idOf);
-  return words.length && ids.every(Boolean) ? known.filter((id) => ids.includes(id)) : [];
+// ---------- the way in: a district and its pin ----------
+const ACCESS = 'paczki.access'; // the last access.json seen, for entering without signal
+const GH_EDIT = 'https://github.com/yanulevichk/paczki/edit/main/access.json';
+let accessFile = null;
+let entering = false;
+
+/** Entered with a pin: the districts are chosen and the fingerprints of their pins are held. */
+const loggedIn = () => Array.isArray(state.settings.home) && !!state.settings.pass;
+
+/** The pins of the site; the last copy seen when there is no signal. */
+async function loadAccess() {
+  try {
+    const res = await fetch('./access.json?t=' + Date.now(), { cache: 'no-store' });
+    if (res.ok) {
+      accessFile = await res.json();
+      try {
+        localStorage.setItem(ACCESS, JSON.stringify(accessFile));
+      } catch {}
+      return accessFile;
+    }
+  } catch {}
+  if (!accessFile) {
+    try {
+      accessFile = JSON.parse(localStorage.getItem(ACCESS));
+    } catch {}
+  }
+  return accessFile;
+}
+
+/** The pin was changed on the site since this phone entered: it is let out and asked for the new one. */
+async function checkAccess() {
+  if (db.zones.length < 2) return;
+  const file = await loadAccess();
+  if (loggedIn() && pinChanged(file, state.settings.pass)) {
+    state.settings.pass = null;
+    store.save(state);
+    stopNav();
+    askHome('Пин твоего района сменили. Войди с новым пином.');
+  }
+}
+
+function logOut() {
+  state.settings.pass = null;
+  store.save(state);
+  stopNav();
+  askHome();
 }
 
 /**
- * The way in: the courier types the number of their district, and the app shows that district as theirs.
- * Asked when the base holds more than one district and nobody has entered yet, and from the settings.
- * The number is a name, not a secret: the districts are in the open data of the site.
+ * The way in: the courier taps his district (or two), or "Я сортирую все районы", and types the pin.
+ * Asked until he has entered: the app is not used without it.
  */
-function askHome() {
-  const input = h('input', { id: 'home-input', type: 'text', inputmode: 'numeric', autocomplete: 'off', enterkeyhint: 'go', maxlength: '24', placeholder: 'Например, ' + db.zones[0].id });
-  const said = h('p', { class: 'hint', role: 'status' }, 'По району приложение скажет про каждую пачку: твоя или нет. Развозишь оба района: впиши оба номера через пробел.');
-  const enter = () => {
-    const ids = zonesTyped(input.value);
+function askHome(reason = '') {
+  const all = db.zones.map((z) => z.id);
+  const chosen = new Set(Array.isArray(state.settings.home) && !(all.length > 2 && state.settings.home.length === all.length) ? state.settings.home : []);
+  let sorter = all.length > 2 && Array.isArray(state.settings.home) && state.settings.home.length === all.length;
+  const pin = h('input', { id: 'pin-input', type: 'password', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', enterkeyhint: 'go', maxlength: '8', placeholder: '••••' });
+  const said = h('p', { class: 'hint', role: 'status' }, reason || 'Выбери свой район и впиши пин. Развозишь два района — нажми оба.');
+  if (reason) said.classList.add('bad-text');
+  const btns = [];
+  const sync = () => {
+    for (const b of btns) b.setAttribute('aria-pressed', String(b.dataset.id === ALL ? sorter : chosen.has(b.dataset.id)));
+  };
+  const zoneBtn = (z) => {
+    const b = h('button', { class: 'who-btn z' + db.markOf(z.id), type: 'button', 'data-id': z.id, onclick: () => { sorter = false; chosen.has(z.id) ? chosen.delete(z.id) : chosen.add(z.id); sync(); pin.focus(); } },
+      h('b', null, db.numOf(z.id)), h('span', null, z.name || 'район ' + (z.mark || z.id)));
+    btns.push(b);
+    return b;
+  };
+  const sortBtn = all.length > 2
+    ? h('button', { class: 'who-btn sorter', type: 'button', 'data-id': ALL, onclick: () => { sorter = !sorter; chosen.clear(); sync(); pin.focus(); } }, h('b', null, '1–4'), h('span', null, 'Я сортирую все районы'))
+    : null;
+  const go = h('button', { class: 'btn primary wide', type: 'button' }, 'Войти');
+  const enter = async () => {
+    const ids = sorter ? all : all.filter((id) => chosen.has(id));
     if (!ids.length) {
-      said.textContent = input.value.trim() ? 'Такого района в приложении нет. Проверь номер.' : 'Впиши номер своего района.';
-      input.focus();
+      said.textContent = 'Нажми свой район.';
       return;
     }
+    if (!PIN_RE.test(pin.value)) {
+      said.textContent = 'Пин — от 4 до 8 цифр.';
+      pin.focus();
+      return;
+    }
+    go.disabled = true;
+    const file = await loadAccess();
+    const keys = accessKeys(ids, sorter);
+    const ok = await pinOpens(file, keys, pin.value);
+    go.disabled = false;
+    if (!ok) {
+      said.textContent = 'Пин не подошёл. Спроси пин у сортировщика.';
+      said.classList.add('bad-text');
+      pin.value = '';
+      pin.focus();
+      signal('bad');
+      return;
+    }
+    state.settings.pass = await entered(file, keys);
+    entering = true;
     closeSheet();
+    entering = false;
     setHome(ids);
+    $('district').textContent = homeText();
   };
-  input.addEventListener('keydown', (e) => {
+  go.onclick = enter;
+  pin.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') enter();
   });
-  const all = db.zones.map((z) => z.id);
+  const picks = h('div', { class: 'who-pick', role: 'group', 'aria-label': 'Район' }, ...db.zones.map(zoneBtn), sortBtn);
+  if (sortBtn) btns.push(sortBtn);
+  sync();
+  $('district').textContent = homeText();
   openSheet({
     title: 'Вход',
     body: [
-      h('div', { class: 'field' }, h('label', { for: 'home-input' }, 'Номер твоего района'), input),
+      picks,
+      h('div', { class: 'field' }, h('label', { for: 'pin-input' }, 'Пин'), pin),
       said,
-      h('button', { class: 'btn primary wide', type: 'button', onclick: enter }, 'Войти'),
-      db.zones.length > 2 ? h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); setHome(all); } }, 'Я сортирую все районы') : null,
-      db.zones.length > 2 ? h('p', { class: 'hint' }, 'Сортировщику приложение крупно пишет, в чью кучу пачка: ' + pileIds().map((z) => `${db.markOf(z)} — ${db.nameOf(z)}`).join(', ') + '. Потом показывает для каждого района порядок от склада.') : null,
+      go,
+      all.length > 2 ? h('p', { class: 'hint' }, 'Сортировщику приложение крупно пишет, в чью кучу пачка: ' + pileIds().map((z) => `${db.markOf(z)} — ${db.nameOf(z)}`).join(', ') + '. Пин выдаёт сортировщик.') : null,
     ],
+    // without entering the app is not used: the window comes back
+    closed: () => {
+      if (!loggedIn() && !entering) setTimeout(() => askHome(reason), 250);
+    },
   });
-  input.focus();
+}
+
+/** The courier's own number for his district, when the depot renumbers it (1250 becomes 3400). */
+function numBlock(block) {
+  const rows = db.home.map((id) => {
+    const input = h('input', { id: 'num-' + id, type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: '10', value: db.numOf(id) });
+    return { id, input, row: h('div', { class: 'field' }, h('label', { for: 'num-' + id }, db.home.length > 1 ? zoneLabel(id) : 'Номер района'), input) };
+  });
+  const said = h('p', { class: 'hint', role: 'status' }, 'Если район перенумеровали (был 1250, стал 3400), впиши новый номер. Граница района и пин не меняются.');
+  const save = () => {
+    const names = { ...(state.settings.names || {}) };
+    for (const { id, input } of rows) {
+      const v = input.value.trim();
+      if (v && !/^[0-9A-Za-z-]{1,10}$/.test(v)) {
+        said.textContent = 'Номер района — цифры и буквы, до 10 знаков.';
+        said.classList.add('bad-text');
+        input.focus();
+        return;
+      }
+      if (!v || v === id) delete names[id];
+      else names[id] = v;
+    }
+    state.settings.names = names;
+    db.labels = names;
+    commit();
+    $('district').textContent = homeText();
+    toast('Номер района: ' + homeNums(), 'good');
+    closeSheet();
+    openSettings();
+  };
+  return block(db.home.length > 1 ? 'Номера районов' : 'Номер района', ...rows.map((r) => r.row), said, h('button', { class: 'btn wide', type: 'button', onclick: save }, 'Сохранить номер'));
+}
+
+/**
+ * The one who sorts sets the pins: the app writes the new access.json, puts it on the clipboard,
+ * and opens the file on GitHub, where he pastes it and saves.
+ */
+function openPins() {
+  const keys = [...db.zones.map((z) => z.id), ALL];
+  const rows = keys.map((k) => {
+    const input = h('input', { id: 'pin-' + k, type: 'text', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', maxlength: '8', placeholder: 'не менять' });
+    const name = k === ALL ? 'Сортировщик (ты)' : zoneLabel(k);
+    return { k, input, row: h('div', { class: 'field pin-row' }, h('label', { for: 'pin-' + k }, name), input) };
+  });
+  const said = h('p', { class: 'hint', role: 'status' }, `Впиши новый пин (4–8 цифр) только там, где его меняешь. Сначала у всех ${FIRST_PIN}.`);
+  const out = h('div', { class: 'pin-out', hidden: true });
+  const make = async () => {
+    const changes = {};
+    for (const { k, input } of rows) {
+      const v = input.value.trim();
+      if (!v) continue;
+      if (!PIN_RE.test(v)) {
+        said.textContent = 'Пин — от 4 до 8 цифр.';
+        said.classList.add('bad-text');
+        input.focus();
+        return;
+      }
+      changes[k] = v;
+    }
+    if (!Object.keys(changes).length) {
+      said.textContent = 'Не вписан ни один новый пин.';
+      return;
+    }
+    const text = fileText(await withPins(await loadAccess(), keys, changes));
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {}
+    const area = h('textarea', { class: 'pin-file', readonly: true, rows: '9', 'aria-label': 'Новый файл access.json' });
+    area.value = text;
+    fill(out,
+      h('p', { class: 'lead' }, copied ? 'Файл скопирован. Теперь:' : 'Скопируй текст ниже (выдели всё и «Копировать»). Потом:'),
+      h('ol', { class: 'steps' },
+        h('li', null, 'Открой файл на GitHub кнопкой ниже и войди в GitHub, если попросит.'),
+        h('li', null, 'Выдели в файле всё и вставь скопированное.'),
+        h('li', null, 'Нажми «Commit changes».'),
+      ),
+      h('a', { class: 'btn go wide', href: GH_EDIT, target: '_blank', rel: 'noopener' }, 'Открыть access.json на GitHub'),
+      area,
+      h('p', { class: 'hint' }, 'Через минуту новый пин действует. Кто вошёл со старым, приложение выпустит при следующем открытии.' + (changes[ALL] ? ' Тебя тоже: войди с новым пином сортировщика.' : '') + ' Пины не пиши в общий чат — передай каждому лично.'),
+    );
+    out.hidden = false;
+    area.addEventListener('focus', () => area.select());
+  };
+  openSheet({
+    title: 'Пин-коды',
+    body: [...rows.map((r) => r.row), said, h('button', { class: 'btn primary wide', type: 'button', onclick: make }, 'Подготовить файл'), out],
+  });
 }
 
 function wipe() {
@@ -3456,6 +3645,7 @@ async function askVersion() {
     const v = await siteVersion();
     if (v > VERSION) newer = v;
   } catch {}
+  checkAccess();
   freshen();
 }
 
@@ -3587,6 +3777,7 @@ async function boot() {
       $('district').textContent = 'обновляю адреса';
     });
     db = new AddressDb(json, state.settings.home);
+    db.labels = state.settings.names || {};
   } catch {
     fill($('app'), h('p', { class: 'fatal' }, 'База адресов не загрузилась. Проверь интернет и открой приложение ещё раз.'));
     return;
@@ -3599,7 +3790,8 @@ async function boot() {
   setTab(state.run ? 'run' : 'scan');
   loadPlan();
   setTimeout(retryAway, 1500);
-  if (db.zones.length > 1 && !Array.isArray(state.settings.home)) askHome();
+  if (db.zones.length > 1 && !loggedIn()) askHome();
+  checkAccess();
   try {
     const hello = sessionStorage.getItem(HELLO);
     sessionStorage.removeItem(HELLO);

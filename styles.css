@@ -493,3 +493,17 @@ select.input { font-size: 18px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- the way in ---------- */
+.who-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.who-btn { display: grid; justify-items: start; gap: 2px; min-height: 70px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); text-align: left; }
+.who-btn b { font-weight: 800; font-size: 24px; line-height: 1; font-variant-numeric: tabular-nums; }
+.who-btn span { color: var(--ink-3); font-weight: 700; font-size: 15px; }
+.who-btn[aria-pressed='true'] { border-color: var(--pile, var(--accent)); background: var(--pile, var(--accent)); color: var(--pile-ink, var(--accent-ink)); }
+.who-btn[aria-pressed='true'] span { color: inherit; }
+.who-btn.sorter { grid-column: 1 / -1; }
+#pin-input { font-size: 28px; letter-spacing: 0.3em; text-align: center; }
+.bad-text { color: var(--bad); font-weight: 700; }
+.pin-out { display: grid; gap: 10px; }
+.pin-file { width: 100%; font: 13px/1.4 ui-monospace, Consolas, monospace; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); color: var(--ink); resize: vertical; }
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 4px; font-size: 17px; }
