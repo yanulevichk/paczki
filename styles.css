@@ -507,3 +507,8 @@ select.input { font-size: 18px; }
 .pin-out { display: grid; gap: 10px; }
 .pin-file { width: 100%; font: 13px/1.4 ui-monospace, Consolas, monospace; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); color: var(--ink); resize: vertical; }
 .steps { margin: 0; padding-left: 22px; display: grid; gap: 4px; font-size: 17px; }
+/* ---------- not handed over, the report of the day ---------- */
+.tag.t-fail { background: var(--bad-fill); color: #ffffff; }
+.stop.failed .stop-no { background: var(--bad-soft); color: var(--bad); }
+.report { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--surface-2); color: var(--ink); font: 600 16px/1.45 inherit; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-head > .link { display: inline-flex; align-items: center; gap: 6px; }

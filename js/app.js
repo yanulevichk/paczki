@@ -19,7 +19,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 16;
+const VERSION = 17;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -203,8 +203,128 @@ const tagText = (p) => [...(p.tags || []).map((t) => (TAG_NAME.get(t) || '').toL
 function tagChips(p) {
   const list = (p.tags || []).filter((t) => TAG_NAME.has(t));
   const memo = (p.memo || '').trim();
-  if (!list.length && !memo) return null;
-  return h('span', { class: 'tags' }, ...list.map((t) => h('span', { class: 'tag t-' + t }, TAG_NAME.get(t))), memo ? h('span', { class: 'tag memo' }, memo) : null);
+  // a parcel brought back from an earlier run says why it was not handed over
+  const fail = p.fail && p.st !== 'done' ? h('span', { class: 'tag t-fail' }, 'Не отдана: ' + failText(p).toLowerCase()) : null;
+  if (!list.length && !memo && !fail) return null;
+  return h('span', { class: 'tags' }, fail, ...list.map((t) => h('span', { class: 'tag t-' + t }, TAG_NAME.get(t))), memo ? h('span', { class: 'tag memo' }, memo) : null);
+}
+
+// ---------- not handed over: why ----------
+const FAILS = [
+  ['nohome', 'Нет дома'],
+  ['refuse', 'Отказ'],
+  ['later', 'Перенос'],
+  ['access', 'Нет доступа'],
+  ['address', 'Неверный адрес'],
+  ['damaged', 'Повреждена'],
+  ['other', 'Другое'],
+];
+const FAIL_NAME = new Map(FAILS);
+/** "Нет дома (звонить после 17)": why a parcel was not handed over. */
+const failText = (p) => (FAIL_NAME.get(p.fail) || 'Не отдана') + (p.failNote ? ` (${p.failNote})` : '');
+
+/** The courier could not hand a stop over: he says why, and the stop is closed like a handed-over one. */
+function openFail(key) {
+  const stop = runStops().find((s) => s.key === key);
+  if (!stop) return;
+  let why = '';
+  const note = h('textarea', { class: 'input', id: 'fail-note', rows: '2', maxlength: '140', placeholder: 'например, звонить после 17' });
+  const said = h('p', { class: 'hint', role: 'status' }, 'Пачки вернутся в кучу с этой причиной; их можно взять в следующий рейс. В отчёте за день они будут отдельным списком.');
+  const btns = FAILS.map(([id, name]) =>
+    h('button', { type: 'button', class: 'tag-btn', 'aria-pressed': 'false', onclick: () => { why = id; for (const b of btns) b.setAttribute('aria-pressed', String(b.dataset.id === id)); } , 'data-id': id }, name),
+  );
+  const save = () => {
+    if (!why) {
+      said.textContent = 'Выбери причину.';
+      said.classList.add('bad-text');
+      return;
+    }
+    closeSheet();
+    deliver(key, true, { why, note: note.value.trim() });
+  };
+  openSheet({
+    title: 'Не отдал',
+    body: [
+      h('p', { class: 'lead' }, place(stop) + ' · ' + stop.parcels.filter((p) => p.st !== 'done').map((p) => '№' + p.no).join(', ')),
+      h('div', { class: 'tag-pick', role: 'group', 'aria-label': 'Причина' }, ...btns),
+      h('div', { class: 'field' }, h('label', { for: 'fail-note' }, 'Комментарий'), note),
+      said,
+      h('button', { class: 'btn primary wide', type: 'button', onclick: save }, 'Сохранить'),
+    ],
+  });
+}
+
+// ---------- the report of the day ----------
+/** The runs finished today: { date, runs: [{ t0, t1, given, addrs, plan, fails: [{ no, addr, why, note }] }] } */
+function dayLog() {
+  if (!state.day || state.day.date !== today()) state.day = { date: today(), runs: [] };
+  return state.day;
+}
+/** What a run has come to so far: handed over, not handed over and why. */
+function runSum() {
+  const stops = runStops();
+  const parcels = runParcels();
+  const fails = [];
+  for (const s of stops) for (const p of s.parcels) if (p.st === 'done' && p.fail) fails.push({ no: p.no, addr: place(s) + (p.apt ? ', кв. ' + p.apt : ''), why: p.fail, note: p.failNote || '' });
+  return {
+    t0: state.run.t || Date.now(),
+    t1: Date.now(),
+    given: parcels.filter((p) => p.st === 'done' && !p.fail).length,
+    addrs: stops.filter((s) => s.done && !s.failed).length,
+    left: parcels.filter((p) => p.st === 'run').length,
+    plan: state.run.plan0 || 0,
+    fails,
+  };
+}
+const hhmm = (t) => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
+/** The report as text, ready for a messenger: addresses and parcel numbers only, no names. */
+function reportText() {
+  const runs = [...dayLog().runs];
+  const going = state.run ? runSum() : null;
+  if (going) runs.push(going);
+  const [y, m, d] = dayLog().date.split('-');
+  const given = runs.reduce((n, r) => n + r.given, 0);
+  const addrs = runs.reduce((n, r) => n + r.addrs, 0);
+  const plan = runs.reduce((n, r) => n + (r.plan || 0), 0);
+  const fails = runs.flatMap((r) => r.fails);
+  const lines = [`Отчёт за ${d}.${m}.${y} · ${homeText()}`];
+  if (!runs.length) return lines.concat('Рейсов сегодня ещё не было.').join('\n');
+  lines.push(`Рейсов: ${runs.length}${going ? ' (последний ещё идёт)' : ''}, с ${hhmm(runs[0].t0)} до ${hhmm(going ? Date.now() : runs[runs.length - 1].t1)}`);
+  lines.push(`Отдано: ${packs(given)} на ${onAddrs(addrs)}`);
+  lines.push(`Не отдано: ${fails.length ? packs(fails.length) : 'нет'}`);
+  for (const f of fails) lines.push(`• №${f.no} ${f.addr} — ${FAIL_NAME.get(f.why) || 'не отдана'}${f.note ? ` (${f.note})` : ''}`);
+  if (going && going.left) lines.push(`Ещё в рейсе: ${packs(going.left)}`);
+  if (plan) lines.push(`План пути: ${far(plan)}`);
+  return lines.join('\n');
+}
+
+function openReport() {
+  const text = reportText();
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Отчёт скопирован: вставь его в сообщение', 'good');
+    } catch {
+      toast('Не скопировалось: выдели текст и скопируй', 'bad');
+    }
+  };
+  const send = async () => {
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else await copy();
+    } catch (e) {
+      if (!e || e.name !== 'AbortError') await copy();
+    }
+  };
+  openSheet({
+    title: 'Отчёт за день',
+    body: [
+      h('pre', { class: 'report' }, text),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: send }, 'Отправить'), h('button', { class: 'btn', type: 'button', onclick: copy }, 'Скопировать')),
+      h('p', { class: 'hint' }, 'В отчёте только адреса и номера пачек, без имён. «Отправить» открывает выбор мессенджера.'),
+    ],
+  });
 }
 /** The sheet where the marks and a comment are put on a parcel. */
 function openTags(p, after = null) {
@@ -274,6 +394,7 @@ function runStops() {
   ordered.forEach((s, i) => {
     s.no = i + 1;
     s.done = s.parcels.every((p) => p.st === 'done');
+    s.failed = s.done && s.parcels.every((p) => p.fail);
   });
   return ordered;
 }
@@ -2452,6 +2573,8 @@ async function reroute({ from = null, keep = false } = {}) {
   const through = (stops) => [...(from ? [from] : []), ...stops.map((s) => [s.lat, s.lon])];
   const set = (stops, extra) => {
     // with `keep` the stop numbers stay exactly as they are: they may already be written on the parcels
+    // the length of the whole run as planned before the first stop, for the report of the day
+    if (!runStops().some((s) => s.done) && extra.meters) extra = { ...extra, plan0: extra.meters };
     if (keep) state.run = { ...state.run, ...extra };
     else applyOrder(stops.map((s) => s.key), extra);
     commit();
@@ -2641,13 +2764,32 @@ function openPiles(id = '') {
   });
 }
 
-function deliver(key, yes) {
+/**
+ * A stop is handed over (yes), or brought back into the run (no). With `fail` ({ why, note }) it was not
+ * handed over: it is closed all the same, and its parcels keep the reason for the report and the heap.
+ */
+function deliver(key, yes, fail = null) {
   // the courier's own order counts among the stops still to do: it shrinks and grows with them
   const at = runStops().filter((s) => !s.done).findIndex((s) => s.key === key);
   const fixed = state.run.fixed || 0;
   if (yes && at >= 0 && at < fixed) state.run.fixed = fixed - 1;
   if (!yes && fixed) state.run.fixed = fixed + 1; // a stop given back comes first among those to do
-  for (const p of state.parcels) if (p.st !== 'pool' && keyOf(p) === key) p.st = yes ? 'done' : 'run';
+  for (const p of state.parcels) {
+    if (p.st === 'pool' || keyOf(p) !== key) continue;
+    if (yes && fail && p.st === 'done' && !p.fail) continue; // a parcel already handed over there stays so
+    p.st = yes ? 'done' : 'run';
+    if (yes && fail) {
+      p.fail = fail.why;
+      p.failT = Date.now();
+      if (fail.note) p.failNote = fail.note;
+      else delete p.failNote;
+    } else {
+      delete p.fail;
+      delete p.failNote;
+      delete p.failT;
+    }
+  }
+  if (fail) toast('Не отдал: ' + (FAIL_NAME.get(fail.why) || '').toLowerCase(), 'good');
   // handed over the stop being led to: the leading turns to the next stop before the screens are drawn again
   const leading = yes && nav && nav.key === key;
   const next = leading ? runStops().find((s) => !s.done) || null : null;
@@ -2656,7 +2798,7 @@ function deliver(key, yes) {
   signal('done');
   commit();
   if (yes && tab === 'run') $('run').scrollTo({ top: 0 });
-  if (yes && runStops().every((s) => s.done)) toast('Всё отдано. Заверши рейс и бери следующие пачки.', 'good');
+  if (yes && runStops().every((s) => s.done)) toast(runStops().some((s) => s.failed) ? 'Все адреса пройдены. Заверши рейс.' : 'Всё отдано. Заверши рейс и бери следующие пачки.', 'good');
   reroute({ keep: true }); // the road and its length now cover only what is left
   // and leads on to it at once
   if (leading) {
@@ -2911,6 +3053,7 @@ function navPanel(panel) {
       h('button', { class: 'link', type: 'button', 'aria-pressed': String(voice), onclick: () => { state.settings.voice = !voice; store.save(state); if (!voice) speak('Голос включён'); else speechSynthesis.cancel(); renderPanel(); } }, icon(voice ? 'sound' : 'mute', 18), voice ? 'Голос включён' : 'Голос выключен'),
       h('a', { class: 'link', href: navHref(stop), target: '_blank', rel: 'noopener' }, 'Google Maps'),
     ),
+    h('button', { class: 'link', type: 'button', onclick: () => openFail(stop.key) }, 'Не отдал: указать причину'),
   );
   updateNav();
 }
@@ -2923,6 +3066,8 @@ function stopTags(s) {
     if (p.st === 'done') continue;
     for (const t of p.tags || []) tags.add(t);
     if (p.memo) memos.push(s.parcels.length > 1 ? `№${p.no}: ${p.memo}` : p.memo);
+    // brought back from an earlier run: what went wrong there last time
+    if (p.fail) memos.unshift('прошлый раз: ' + failText(p).toLowerCase());
   }
   return tagChips({ tags: [...tags], memo: memos.join('; ') });
 }
@@ -2937,13 +3082,19 @@ function reverseRun() {
 function finishRun() {
   const all = runParcels();
   const back = all.filter((p) => p.st === 'run').length;
-  const gone = all.length - back;
+  const failed = all.filter((p) => p.st === 'done' && p.fail).length;
+  const gone = all.length - back - failed;
   ask({
     title: 'Завершить рейс',
-    text: back ? `Отдано: ${packs(gone)}. Не отдано: ${packs(back)}, они вернутся в кучу, их можно взять в следующий рейс.` : `Отдано: ${packs(gone)}. Список рейса очистится.`,
+    text: `Отдано: ${packs(gone)}.` + (failed ? ` Не отдано: ${packs(failed)}, вернутся в кучу с причиной.` : '') + (back ? ` Не объехал: ${packs(back)}, они вернутся в кучу, их можно взять в следующий рейс.` : '') + ' Рейс попадёт в отчёт за день.',
     yes: 'Завершить рейс',
     then: () => {
       stopNav();
+      const sum = runSum();
+      delete sum.left;
+      dayLog().runs.push(sum);
+      // the parcels not handed over go back to the heap with their reason
+      for (const p of state.parcels) if (p.st === 'done' && p.fail) p.st = 'pool';
       state.parcels = state.parcels.filter((p) => p.st !== 'done');
       for (const p of state.parcels) if (p.st === 'run') p.st = 'pool';
       state.run = null;
@@ -2985,6 +3136,7 @@ function renderRun() {
         h('h1', null, 'Рейса пока нет'),
         h('p', { class: 'lead' }, n ? `В куче ${packs(n)}. На карте выбери, сколько взять, и приложение соберёт те, что лежат ближе всего друг к другу.` : 'Сначала сними этикетки пачек. Потом на карте выбери, сколько взять, и приложение соберёт самые близкие друг к другу.'),
         h('button', { class: 'btn primary wide', type: 'button', onclick: () => setTab(n ? 'map' : 'scan') }, n ? 'Открыть карту' : 'Снимать этикетки'),
+        dayLog().runs.length ? h('button', { class: 'btn wide', type: 'button', onclick: openReport }, icon('list', 20), `Отчёт за день (рейсов: ${dayLog().runs.length})`) : null,
       ),
     );
     return;
@@ -2993,6 +3145,8 @@ function renderRun() {
   const stops = runStops();
   const todo = stops.filter((s) => !s.done);
   const done = stops.filter((s) => s.done);
+  const given = done.filter((s) => !s.failed).length;
+  const failedN = done.length - given;
   const left = todo.reduce((n, s) => n + s.parcels.filter((p) => p.st !== 'done').length, 0);
   const way = state.run.meters ? ` Путь ${far(state.run.meters)}${state.run.road ? ' с учётом дорог' : ' по прямой'}.` : '';
   const again = () => renderRun();
@@ -3017,6 +3171,7 @@ function renderRun() {
       s.num ? noteChip(s, again) : null,
       stopTags(s),
       h('div', { class: 'row' }, leadBtn(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
+      h('button', { class: 'link', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал: указать причину'),
       setRight(s),
       s.num && !noteOf(s) ? addNote(s) : null,
     );
@@ -3034,6 +3189,7 @@ function renderRun() {
         h('span', { class: 'stop-meta' }, meta(s)),
         alien(s),
         s.done ? null : stopTags(s),
+        s.done && s.parcels.some((p) => p.fail) ? h('span', { class: 'stop-far' }, icon('cross', 16), 'Не отдал: ' + [...new Set(s.parcels.filter((p) => p.fail).map(failText))].join('; ')) : null,
         note && !open ? h('span', { class: 'stop-key' }, icon('key', 16), note) : null,
       ),
     ];
@@ -3044,6 +3200,7 @@ function renderRun() {
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
       else {
         main.push(h('div', { class: 'stop-act' }, leadBtn(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')));
+        main.push(h('button', { class: 'link', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал: указать причину'));
         // the courier's own order: this stop goes where he wants it, the stops after it are worked out again
         main.push(h('div', { class: 'stop-move', role: 'group', 'aria-label': 'Порядок' },
           h('button', { class: 'tool', type: 'button', disabled: at === 0, onclick: () => moveStop(s.key, 0) }, icon('first', 18), 'Следующим'),
@@ -3055,7 +3212,7 @@ function renderRun() {
       }
     }
     const mine = !s.done && at >= 0 && at < fixed;
-    return h('li', { class: 'stop' + (s.done ? ' done' : '') + (mine ? ' mine' : '') }, h('div', { class: 'stop-no' }, s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main));
+    return h('li', { class: 'stop' + (s.done ? ' done' : '') + (s.failed ? ' failed' : '') + (mine ? ' mine' : '') }, h('div', { class: 'stop-no' }, s.failed ? icon('cross', 22) : s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main));
   };
   const tool = (ico, text, fn) => h('button', { class: 'tool', type: 'button', onclick: fn }, icon(ico, 18), text);
   const share = stops.length ? Math.round((done.length / stops.length) * 100) : 0;
@@ -3064,7 +3221,7 @@ function renderRun() {
     h(
       'div',
       { class: 'run-head' },
-      h('div', { class: 'run-top' }, h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'), h('span', { class: 'run-count' }, `отдано ${done.length} из ${stops.length}`)),
+      h('div', { class: 'run-top' }, h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'), h('span', { class: 'run-count' }, `отдано ${given} из ${stops.length}` + (failedN ? `, не отдано ${failedN}` : ''))),
       h('div', { class: 'bar' + (todo.length ? '' : ' full'), role: 'progressbar', 'aria-label': 'Сколько адресов отдано', 'aria-valuemin': '0', 'aria-valuemax': String(stops.length), 'aria-valuenow': String(done.length) }, h('i', { style: `width: ${share}%` })),
       h('p', { class: 'hint' }, todo.length ? `Осталось ${addrs(todo.length)}, ${packs(left)}.${way}` : `Отдано ${packs(runParcels().length)} на ${onAddrs(done.length)}.`),
       todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); })) : null,
@@ -3072,6 +3229,7 @@ function renderRun() {
         ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
         : todo.length > 2 ? h('p', { class: 'hint' }, 'Свой порядок: открой адрес и нажми «Следующим». Следующие свои ставь кнопкой «За моими». Остальные адреса приложение посчитает после них.') : null,
       todo.length ? null : h('button', { class: 'btn go wide', type: 'button', onclick: finishRun }, 'Завершить рейс'),
+      h('button', { class: 'link', type: 'button', onclick: openReport }, icon('list', 18), 'Отчёт за день'),
     ),
     todo.length ? hero(todo[0]) : null,
     todo.length > 1 ? h('ol', { class: 'stops' }, todo.slice(1).map(item)) : null,

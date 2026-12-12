@@ -9,10 +9,12 @@ const fresh = () => ({
   seq: 0, // the last parcel number handed out
   // code: the track ID or the parcel number off the label; sig: the fingerprint of its address code (see codes.js)
   // tags: the courier's marks (heavy, big, fragile...), memo: his comment
-  parcels: [], // { id, no, s: street, n: house number, apt, lat, lon, st: 'pool' | 'run' | 'done', approx, out, code, sig, t, tags, memo }
+  parcels: [], // { id, no, s: street, n: house number, apt, lat, lon, st: 'pool' | 'run' | 'done', approx, out, code, sig, t, tags, memo, fail, failNote, failT }
+  // fail: why the parcel was not handed over (nohome, refuse, later, access, address, damaged, other)
   todo: [], // labels that were photographed but whose address still has to be confirmed
   // fixed: how many of the stops still to do are in the courier's own order; the rest follow on, worked out
   run: null, // { keys: [stop key in visiting order], line: [[lat, lon]] | null, meters, road, t, fixed }
+  day: null, // the runs finished today, for the report: { date, runs: [{ t0, t1, given, addrs, plan, fails }] }
   notes: {}, // 'street|house number' -> the courier's own note: door code, entrance, floor
   // how the labels were read: today { day, code, phone, ai } and Claude's answers this month { month, calls, usd }
   tally: null,
