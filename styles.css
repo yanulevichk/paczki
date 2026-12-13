@@ -736,3 +736,12 @@ body { font: 500 17px/1.32 var(--font); letter-spacing: -0.005em; font-feature-s
 .load-part { padding: 14px 0 6px; color: var(--ink-3); font-weight: 600; font-size: 13px; letter-spacing: 0.02em; }
 /* a narrow phone: the badge gives up its picture, the district keeps its name */
 @media (max-width: 400px) { .heap i { display: none; } .heap { padding: 0 11px; gap: 5px; } .brand-text span { max-width: 52vw; } }
+
+/* the way in: the pin is an input like every other, its dots set wide */
+.input.pin-code { letter-spacing: 0.35em; font-size: 22px; text-align: center; }
+.input.pin-code::placeholder { letter-spacing: 0.35em; }
+.who-btn { align-content: center; }
+
+/* a choice made is seen from arm's length: the chips of entrance and floor take the warm colour, the switches a clearly lighter key */
+.seg.wrap button[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+:root[data-theme='dark'] .seg button[aria-pressed='true']:not(.seg.wrap button) { background: #3d424a; }

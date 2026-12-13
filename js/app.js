@@ -21,7 +21,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 25;
+const VERSION = 26;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -287,7 +287,7 @@ function openFlat(where, apt, after = null, asking = false) {
       chips('Подъезд', doorItems, door || null, (v) => { door = v || ''; touched = true; }),
       apt ? h('p', { class: 'lead' }, 'Этаж') : null,
       apt ? chips('Этаж', floorItems, floor ?? null, (v) => { floor = v; touched = true; }) : null,
-      apt && guess !== null ? h('p', { class: 'hint' }, `Отмечен примерный этаж (${floorName(guess)}), посчитан по квартирам подъезда. Поправь, если не так.`) : null,
+      apt && guess !== null ? h('p', { class: 'hint' }, `Этаж примерный, по номерам квартир. Поправь, если не так.`) : null,
       h('div', { class: 'field' }, h('label', { for: 'flat-code' }, 'Код домофона (только в этом телефоне)'), code),
       h('button', { class: 'btn wide', type: 'button', onclick: aim }, icon('go-arrive', 20), own.lat !== undefined ? 'Передвинуть вход на карте' : 'Поставить вход на карте'),
       own.lat !== undefined ? h('button', { class: 'link', type: 'button', onclick: () => { keepFlat(where, apt, { lat: '', lon: '' }); toast('Точка входа убрана'); done(); render(); } }, 'Убрать мою точку входа') : null,
@@ -864,6 +864,8 @@ function render() {
   const alien = db.sorting ? 0 : alienPool().length;
   $('count').textContent = own;
   $('count-word').textContent = db.sorting ? 'в куче' : plural(own, ['моя', 'моих', 'моих']);
+  // before the way in there is nothing of his to count
+  $('heap-btn').style.visibility = loggedIn() ? '' : 'hidden';
   $('count-far').hidden = !alien;
   $('count-far').textContent = alien ? `+${alien}` : '';
   $('heap-btn').setAttribute('aria-label', db.sorting ? `Пачек в куче: ${own}. Открыть карту` : `Моих пачек: ${own}` + (alien ? `, не моих: ${alien}` : '') + '. Открыть карту');
@@ -4086,6 +4088,7 @@ function setHome(ids) {
   const said = (db.zones.length > 2 && ids.length === db.zones.length ? 'Ты сортируешь все районы.' : (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + homeNums(ids) + '.');
   if (same) {
     store.save(state);
+    render();
     if (first) toast(said, 'good');
     return;
   }
@@ -4211,6 +4214,7 @@ function logOut() {
   state.settings.pass = null;
   store.save(state);
   stopNav();
+  render();
   askHome();
 }
 
@@ -4222,8 +4226,8 @@ function askHome(reason = '') {
   const all = db.zones.map((z) => z.id);
   const chosen = new Set(Array.isArray(state.settings.home) && !(all.length > 2 && state.settings.home.length === all.length) ? state.settings.home : []);
   let sorter = all.length > 2 && Array.isArray(state.settings.home) && state.settings.home.length === all.length;
-  const pin = h('input', { id: 'pin-input', type: 'password', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', enterkeyhint: 'go', maxlength: '8', placeholder: '••••' });
-  const said = h('p', { class: 'hint', role: 'status' }, reason || 'Выбери свой район и впиши пин. Развозишь два района — нажми оба.');
+  const pin = h('input', { id: 'pin-input', class: 'input pin-code', type: 'password', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', enterkeyhint: 'go', maxlength: '8', placeholder: '••••' });
+  const said = h('p', { class: 'hint', role: 'status' }, reason || 'Пин выдаёт сортировщик. Развозишь два района — нажми оба.');
   if (reason) said.classList.add('bad-text');
   const btns = [];
   const sync = () => {
@@ -4231,14 +4235,14 @@ function askHome(reason = '') {
   };
   const zoneBtn = (z) => {
     const b = h('button', { class: 'who-btn z' + db.markOf(z.id), type: 'button', 'data-id': z.id, onclick: () => { sorter = false; chosen.has(z.id) ? chosen.delete(z.id) : chosen.add(z.id); sync(); pin.focus(); } },
-      h('b', null, db.numOf(z.id)), h('span', null, z.name || 'район ' + (z.mark || z.id)));
+      h('b', null, db.numOf(z.id)), z.name ? h('span', null, z.name) : null);
     btns.push(b);
     return b;
   };
   const sortBtn = all.length > 2
     ? h('button', { class: 'who-btn sorter', type: 'button', 'data-id': ALL, onclick: () => { sorter = !sorter; chosen.clear(); sync(); pin.focus(); } }, h('b', null, '1–4'), h('span', null, 'Я сортирую все районы'))
     : null;
-  const go = h('button', { class: 'btn primary wide', type: 'button' }, 'Войти');
+  const go = h('button', { class: 'btn go wide', type: 'button' }, 'Войти');
   const enter = async () => {
     const ids = sorter ? all : all.filter((id) => chosen.has(id));
     if (!ids.length) {
@@ -4291,7 +4295,6 @@ function askHome(reason = '') {
       isAdmin() ? null : h('div', { class: 'field' }, h('label', { for: 'pin-input' }, 'Пин'), pin),
       said,
       go,
-      all.length > 2 ? h('p', { class: 'hint' }, 'Пин выдаёт сортировщик.') : null,
       isAdmin() ? null : h('button', { class: 'btn light wide', type: 'button', onclick: toAdmin }, 'Вход администратора'),
     ],
     // without entering the app is not used: the window comes back
