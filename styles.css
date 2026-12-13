@@ -691,3 +691,17 @@ body { font: 500 17px/1.32 var(--font); letter-spacing: -0.005em; font-feature-s
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- own parcels, the loading of the van ---------- */
+.heap small { color: var(--bad); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.scan-sum { display: grid; gap: 8px; }
+.scan-count { margin: 0; font-size: 17px; }
+.scan-count b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.load-list { list-style: none; margin: 0 12px 14px; padding: 4px 14px; border-radius: var(--r-m, 22px); background: var(--surface); box-shadow: var(--shadow-1); }
+.load-part { padding: 12px 0 4px; color: var(--ink-3); font-weight: 700; font-size: 14px; }
+.load-row { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.load-row:last-child { border-bottom: 0; }
+.load-no { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 14px; background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 22px; font-variant-numeric: tabular-nums; }
+.load-text { display: grid; gap: 2px; min-width: 0; }
+.load-text b { font-size: 18px; }
+.load-text small { color: var(--ink-3); }

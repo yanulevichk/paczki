@@ -21,7 +21,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 22;
+const VERSION = 23;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -756,8 +756,19 @@ function setTab(next) {
   render();
 }
 
+/** The parcels of the heap that are the courier's own, and those that are not (to give back at the depot). */
+const ownPool = () => poolParcels().filter((p) => !p.far);
+const alienPool = () => poolParcels().filter((p) => p.far);
+
 function render() {
-  $('count').textContent = poolParcels().length;
+  // the courier sees how many of the heap are his own all the time; the sorter, the whole heap
+  const own = db.sorting ? poolParcels().length : state.parcels.filter((p) => !p.far && p.st !== 'done').length;
+  const alien = db.sorting ? 0 : alienPool().length;
+  $('count').textContent = own;
+  $('count-word').textContent = db.sorting ? 'в куче' : plural(own, ['моя', 'моих', 'моих']);
+  $('count-far').hidden = !alien;
+  $('count-far').textContent = alien ? `+${alien} не мои` : '';
+  $('heap-btn').setAttribute('aria-label', db.sorting ? `Пачек в куче: ${own}. Открыть карту` : `Моих пачек: ${own}` + (alien ? `, не моих: ${alien}` : '') + '. Открыть карту');
   // the badge counts the addresses still ahead; with none left it goes away
   $('tab-run-n').textContent = String(runStops().filter((s) => !s.done).length || '');
   if (tab === 'scan') renderScan();
@@ -1825,7 +1836,58 @@ function renderScan() {
   const mode = $('mode');
   mode.hidden = !state.run;
   for (const b of mode.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === scanMode));
+  renderSum();
   renderFeed();
+}
+
+/** Under the feed: how many are his, one tap to drop the others, one tap to make the run of all of his. */
+function renderSum() {
+  const sum = $('scan-sum');
+  const own = ownPool().length;
+  const alien = alienPool().length;
+  sum.hidden = db.sorting || (!own && !alien);
+  if (sum.hidden) return;
+  fill(sum,
+    h('p', { class: 'scan-count' }, h('b', null, `Моих ${own}`), alien ? h('span', { class: 'bad-text' }, ` · не мои ${alien}`) : null),
+    h('div', { class: 'row' },
+      alien ? h('button', { class: 'btn danger', type: 'button', onclick: dropAliens }, `Убрать не мои (${alien})`) : null,
+      !state.run && own ? h('button', { class: 'btn go', type: 'button', onclick: takeAll }, icon('route', 20), 'Всё, считать маршрут') : null,
+    ),
+  );
+}
+
+/** All the parcels of the heap that are not of the courier's district go, in one tap: they go back at the depot. */
+function dropAliens() {
+  const list = alienPool();
+  if (!list.length) return;
+  ask({
+    title: 'Убрать не мои',
+    text: `Не из твоего района: ${packs(list.length)} (${list.slice(0, 6).map((p) => `№${p.no} ${label(p)}`).join('; ')}${list.length > 6 ? ' и другие' : ''}). Они уйдут из кучи. Отдай их обратно на складе.`,
+    yes: 'Убрать не мои',
+    danger: true,
+    then: () => {
+      const gone = new Set(list.map((p) => p.id));
+      state.parcels = state.parcels.filter((p) => !gone.has(p.id));
+      jobs = jobs.filter((j) => !gone.has(j.parcelId));
+      commit();
+      toast(`Убрал не мои: ${packs(gone.size)}. Моих: ${ownPool().length}`, 'good');
+    },
+  });
+}
+
+/** "Всё": every parcel of his own goes into one run, its order is worked out and the van is loaded by it. */
+function takeAll() {
+  const own = ownPool();
+  if (!own.length || state.run) return;
+  const stops = groupStops(own);
+  for (const p of own) p.st = 'run';
+  state.run = { keys: stops.map((s) => s.key), line: null, meters: 0, road: false, t: Date.now(), load: true };
+  pick = null;
+  scanMode = 'add';
+  commit();
+  setTab('run');
+  toast(`В рейсе ${packs(own.length)}. Считаю порядок и погрузку.`, 'good');
+  reroute({ keep: false });
 }
 
 function renderFeed() {
@@ -2592,6 +2654,7 @@ function renderPanel() {
       word,
     ),
     h('button', { class: 'btn primary wide', type: 'button', onclick: () => startPick() }, 'Подобрать ближайшие'),
+    !db.sorting && ownPool().length ? h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 20), `Взять все мои (${ownPool().length}) и считать маршрут`) : null,
     h('p', { class: 'hint' }, `В куче ${packs(pool.length)} на ${onAddrs(groupStops(pool).length)}. Нажми на пачку, чтобы собрать рейс вокруг неё, или на дом, чтобы увидеть его адрес.`),
   );
 }
@@ -2637,7 +2700,7 @@ function acceptPick() {
   const keys = v.stops.map((s) => s.key);
   const taken = new Set(keys);
   for (const p of state.parcels) if (p.st === 'pool' && taken.has(keyOf(p))) p.st = 'run';
-  state.run = { keys, line: null, meters: v.length, road: false, t: Date.now() };
+  state.run = { keys, line: null, meters: v.length, road: false, t: Date.now(), load: true };
   pick = null;
   scanMode = 'add';
   commit();
@@ -3394,6 +3457,53 @@ function finishRun() {
   });
 }
 
+/**
+ * The order of loading the van: the reverse of handing over. The parcel handed over last goes in first, deep by
+ * the cab; the one handed over first goes in last, by the back door. Parcels of one address stay together.
+ */
+function loadList(todo) {
+  const order = [];
+  for (const s of todo) for (const p of s.parcels) if (p.st !== 'done') order.push({ p, s });
+  const n = order.length;
+  const total = todo.length ? todo[todo.length - 1].no : 0;
+  const parts = ['В глубину, к кабине', 'Середина буса', 'К задней двери'];
+  const partOf = (i) => (n < 6 ? -1 : i < n / 3 ? 0 : i < (2 * n) / 3 ? 1 : 2);
+  const items = [];
+  let was = null;
+  order
+    .slice()
+    .reverse()
+    .forEach(({ p, s }, i) => {
+      const part = partOf(i);
+      if (part !== was && part >= 0) items.push(h('li', { class: 'load-part' }, parts[part]));
+      was = part;
+      const when = i === 0 ? 'отдаёшь последней' : i === n - 1 ? 'отдаёшь первой' : '';
+      items.push(
+        h('li', { class: 'load-row' },
+          h('span', { class: 'load-no' }, String(i + 1)),
+          h('span', { class: 'load-text' },
+            h('b', null, `Пачка №${p.no}`),
+            h('span', null, place(s) + (p.apt ? `, кв. ${p.apt}` : '')),
+            h('small', null, `адрес ${s.no} из ${total}` + (when ? ' · ' + when : '')),
+          ),
+        ),
+      );
+    });
+  return h('ol', { class: 'load-list', 'aria-label': 'Порядок погрузки' }, items);
+}
+
+/** While the order is still being worked out along the roads, the list may change: say so. */
+function routingHint(todo) {
+  return !state.run.road && todo.length > 1 && todo.length <= 150 ? h('p', { class: 'hint', role: 'status' }, 'Порядок ещё уточняется по дорогам: подожди пару секунд, список обновится сам.') : null;
+}
+
+/** "Поехали": the loading is done, the app's own navigator leads to the first address and on from it. */
+function letsGo(todo) {
+  state.run.load = false;
+  commit();
+  if (todo.length) startNav(todo[0].key);
+}
+
 function renderRun() {
   const box = $('run');
   if (!state.run && db.sorting) {
@@ -3505,6 +3615,23 @@ function renderRun() {
   const tool = (ico, text, fn) => h('button', { class: 'tool', type: 'button', onclick: fn }, icon(ico, 18), text);
   const share = stops.length ? Math.round((done.length / stops.length) * 100) : 0;
 
+  // a run just made: first the van is loaded by the list, then "Поехали"
+  if (state.run.load && !done.length && todo.length) {
+    const go = h('button', { class: 'btn go wide', type: 'button', onclick: () => letsGo(todo) }, icon('nav', 22), 'Поехали');
+    fill(box,
+      h('div', { class: 'run-head' },
+        h('div', { class: 'run-top' }, h('h1', null, 'Погрузка'), h('span', { class: 'run-count' }, `${packs(left)}, ${addrs(todo.length)}`)),
+        h('p', { class: 'lead' }, 'Клади в бус по списку сверху вниз. Пачка №1 списка ложится первой, в самую глубину к кабине: её отдаёшь последней. Последняя в списке ложится у задней двери: её отдаёшь первой.'),
+        routingHint(todo),
+        go,
+        h('button', { class: 'link', type: 'button', onclick: () => { state.run.load = false; commit(); } }, 'Показать рейс по адресам'),
+      ),
+      loadList(todo),
+      h('div', { class: 'run-head' }, h('button', { class: 'btn go wide', type: 'button', onclick: () => letsGo(todo) }, icon('nav', 22), 'Поехали')),
+    );
+    return;
+  }
+
   fill(box,
     h(
       'div',
@@ -3516,7 +3643,7 @@ function renderRun() {
     ),
     // the next stop first, where the eye lands: the rest of the tools come after it
     todo.length ? hero(todo[0]) : null,
-    todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); })) : null,
+    todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); }), tool('box', 'Погрузка', () => openSheet({ title: 'Погрузка', body: [h('p', { class: 'hint' }, 'Сверху вниз: №1 в глубину к кабине, последняя у задней двери.'), loadList(todo)] }))) : null,
     fixed && todo.length > 1
       ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
       : null,

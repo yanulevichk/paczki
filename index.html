@@ -55,7 +55,7 @@
       <svg class="brand-mark" viewBox="0 0 100 100" width="34" height="34" aria-hidden="true" focusable="false"><rect width="100" height="100" rx="26" fill="#ff6a00"/><path d="M50 19 77 34.500 50 50 23 34.500z" fill="#fff"/><path d="M23 34.500 50 50v31L23 65.500z" fill="#ffe7d4"/><path d="M77 34.500 50 50v31l27-15.500z" fill="#ffcda3"/><path d="M60.300 24.900 66.700 28.600 39.700 44.100v12.500l-6.400-3.700V40.400z" fill="#ff6a00"/></svg>
       <div class="brand-text"><b>Пачки</b><span id="district"></span></div>
     </div>
-    <button class="heap" id="heap-btn" type="button" aria-label="Пачек в куче. Открыть карту"><i aria-hidden="true"></i><b id="count">0</b><span>в куче</span></button>
+    <button class="heap" id="heap-btn" type="button" aria-label="Пачек в куче. Открыть карту"><i aria-hidden="true"></i><b id="count">0</b><span id="count-word">в куче</span><small id="count-far" hidden></small></button>
     <button class="icon-btn" id="settings-btn" type="button" aria-label="Настройки"></button>
   </header>
 
@@ -74,6 +74,7 @@
       </div>
       <div class="feed" id="feed" aria-live="polite" data-empty="Наведи камеру на этикетку так, чтобы адрес получателя попал в кадр, и нажми кнопку."></div>
       <div class="scan-foot">
+        <div class="scan-sum" id="scan-sum" hidden></div>
         <div class="seg" id="mode" role="group" aria-label="Что делать со снятой этикеткой" hidden>
           <button type="button" data-mode="add" aria-pressed="true">Добавляю пачки</button>
           <button type="button" data-mode="check" aria-pressed="false">Проверяю рейс</button>
