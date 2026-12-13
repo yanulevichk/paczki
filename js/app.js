@@ -21,7 +21,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 23;
+const VERSION = 24;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -428,35 +428,109 @@ const FAIL_NAME = new Map(FAILS);
 /** "Нет дома (звонить после 17)": why a parcel was not handed over. */
 const failText = (p) => (FAIL_NAME.get(p.fail) || 'Не отдана') + (p.failNote ? ` (${p.failNote})` : '');
 
-/** The courier could not hand a stop over: he says why, and the stop is closed like a handed-over one. */
+// Handed over, but not to the one on the label: it counts as handed over, and the report says how.
+const VIAS = [
+  ['neighbour', 'Соседу'],
+  ['shop', 'В ParcelShop / пачкомат'],
+  ['left', 'Оставил с разрешения'],
+];
+const VIA_NAME = new Map(VIAS);
+// the reasons after which the same run may come back to the house: nobody home, no way in, asked for later
+const AGAIN = new Set(['nohome', 'access', 'later', 'other']);
+
+/**
+ * The courier could not hand a stop over as planned. Either it went another way (to a neighbour, a parcel shop,
+ * left with leave): handed over all the same. Or it was not handed over: he says why, and then either comes back
+ * at the end of this run, or the parcels go back to the heap with the reason.
+ */
 function openFail(key) {
   const stop = runStops().find((s) => s.key === key);
   if (!stop) return;
+  const others = runStops().filter((s) => !s.done && s.key !== key).length;
   let why = '';
-  const note = h('textarea', { class: 'input', id: 'fail-note', rows: '2', maxlength: '140', placeholder: 'например, звонить после 17' });
-  const said = h('p', { class: 'hint', role: 'status' }, 'Пачки вернутся в кучу с этой причиной; их можно взять в следующий рейс. В отчёте за день они будут отдельным списком.');
-  const btns = FAILS.map(([id, name]) =>
-    h('button', { type: 'button', class: 'tag-btn', 'aria-pressed': 'false', onclick: () => { why = id; for (const b of btns) b.setAttribute('aria-pressed', String(b.dataset.id === id)); } , 'data-id': id }, name),
-  );
-  const save = () => {
-    if (!why) {
-      said.textContent = 'Выбери причину.';
-      said.classList.add('bad-text');
-      return;
-    }
-    closeSheet();
-    deliver(key, true, { why, note: note.value.trim() });
+  let via = '';
+  const note = h('textarea', { class: 'input', id: 'fail-note', rows: '2', maxlength: '140', placeholder: 'например, звонить после 17 · соседу в кв. 12' });
+  const said = h('p', { class: 'hint', role: 'status' }, 'Выбери, что случилось.');
+  const acts = h('div', { class: 'fail-acts' });
+  const pick = (list, set) =>
+    list.map(([id, name]) => {
+      const b = h('button', { type: 'button', class: 'tag-btn', 'aria-pressed': 'false', 'data-id': id, onclick: () => set(id) }, name);
+      return b;
+    });
+  const mark = () => {
+    for (const b of [...whyBtns, ...viaBtns]) b.setAttribute('aria-pressed', String(b.dataset.id === why || b.dataset.id === via));
+    said.classList.remove('bad-text');
+    drawActs();
+  };
+  const whyBtns = pick(FAILS, (id) => { why = id; via = ''; mark(); });
+  const viaBtns = pick(VIAS, (id) => { via = id; why = ''; mark(); });
+  const text = () => note.value.trim();
+  const drawActs = () => {
+    if (via) {
+      said.textContent = 'Пачки считаются отданными. В отчёте будет видно, как именно.';
+      fill(acts, h('button', { class: 'btn primary wide', type: 'button', onclick: () => { closeSheet(); handedVia(key, via, text()); } }, icon('check', 20), 'Отдал так'));
+    } else if (why) {
+      const again = AGAIN.has(why) && others > 0;
+      said.textContent = again ? 'Можно заехать ещё раз в конце этого рейса или вернуть пачки в кучу с причиной.' : 'Пачки вернутся в кучу с этой причиной. В отчёте за день они будут отдельным списком.';
+      fill(acts,
+        again ? h('button', { class: 'btn primary wide', type: 'button', onclick: () => { closeSheet(); retryLater(key, why, text()); } }, icon('down', 20), 'Заеду ещё раз в конце рейса') : null,
+        h('button', { class: 'btn wide' + (again ? '' : ' primary'), type: 'button', onclick: () => { closeSheet(); deliver(key, true, { why, note: text() }); } }, 'Вернуть в кучу'),
+      );
+    } else fill(acts);
   };
   openSheet({
     title: 'Не отдал',
     body: [
       h('p', { class: 'lead' }, place(stop) + ' · ' + stop.parcels.filter((p) => p.st !== 'done').map((p) => '№' + p.no).join(', ')),
-      h('div', { class: 'tag-pick', role: 'group', 'aria-label': 'Причина' }, ...btns),
+      h('p', { class: 'hint' }, 'Не отдал, потому что'),
+      h('div', { class: 'tag-pick', role: 'group', 'aria-label': 'Причина' }, ...whyBtns),
+      h('p', { class: 'hint' }, 'Или отдал по-другому'),
+      h('div', { class: 'tag-pick', role: 'group', 'aria-label': 'Как отдал' }, ...viaBtns),
       h('div', { class: 'field' }, h('label', { for: 'fail-note' }, 'Комментарий'), note),
       said,
-      h('button', { class: 'btn primary wide', type: 'button', onclick: save }, 'Сохранить'),
+      acts,
     ],
   });
+}
+
+/** Handed over another way: to a neighbour, a parcel shop, left with leave. */
+function handedVia(key, via, note) {
+  for (const p of state.parcels) {
+    if (p.st !== 'run' || keyOf(p) !== key) continue;
+    p.via = via;
+    if (note) p.viaNote = note;
+    else delete p.viaNote;
+  }
+  toast('Отдал: ' + (VIA_NAME.get(via) || '').toLowerCase(), 'good');
+  deliver(key, true);
+}
+
+/** Nobody there now: the stop goes to the end of the run and is led to once more after the others. */
+function retryLater(key, why, note) {
+  const todo = runStops().filter((s) => !s.done).map((s) => s.key);
+  const at = todo.indexOf(key);
+  if (at < 0) return;
+  for (const p of state.parcels) {
+    if (p.st !== 'run' || keyOf(p) !== key) continue;
+    p.retry = why;
+    if (note) p.failNote = note;
+    else delete p.failNote;
+  }
+  todo.splice(at, 1);
+  todo.push(key);
+  const fixed = state.run.fixed || 0;
+  applyOrder(todo, { line: null, road: false, fixed: at < fixed ? fixed - 1 : fixed });
+  const leading = nav && nav.key === key;
+  const next = runStops().find((s) => !s.done) || null;
+  if (leading && next) nav.key = next.key;
+  expanded = '';
+  commit();
+  toast(`${place(runStops().find((s) => s.key === key) || { street: '' })}: заеду ещё раз в конце рейса`, 'good');
+  reroute({ keep: true });
+  if (leading && next) {
+    startNav(next.key);
+    toast(`Дальше №${NB}${next.no}: ${place(next)}`, 'good');
+  }
 }
 
 // ---------- the report of the day ----------
@@ -470,7 +544,14 @@ function runSum() {
   const stops = runStops();
   const parcels = runParcels();
   const fails = [];
-  for (const s of stops) for (const p of s.parcels) if (p.st === 'done' && p.fail) fails.push({ no: p.no, addr: place(s) + (p.apt ? ', кв. ' + p.apt : ''), why: p.fail, note: p.failNote || '' });
+  const vias = [];
+  for (const s of stops) {
+    for (const p of s.parcels) {
+      const addr = place(s) + (p.apt ? ', кв. ' + p.apt : '');
+      if (p.st === 'done' && p.fail) fails.push({ no: p.no, addr, why: p.fail, note: p.failNote || '' });
+      else if (p.st === 'done' && p.via) vias.push({ no: p.no, addr, via: p.via, note: p.viaNote || '' });
+    }
+  }
   return {
     t0: state.run.t || Date.now(),
     t1: Date.now(),
@@ -479,6 +560,7 @@ function runSum() {
     left: parcels.filter((p) => p.st === 'run').length,
     plan: state.run.plan0 || 0,
     fails,
+    vias,
   };
 }
 const hhmm = (t) => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
@@ -499,6 +581,9 @@ function reportText() {
   lines.push(`Отдано: ${packs(given)} на ${onAddrs(addrs)}`);
   lines.push(`Не отдано: ${fails.length ? packs(fails.length) : 'нет'}`);
   for (const f of fails) lines.push(`• №${f.no} ${f.addr} — ${FAIL_NAME.get(f.why) || 'не отдана'}${f.note ? ` (${f.note})` : ''}`);
+  const vias = runs.flatMap((r) => r.vias || []);
+  if (vias.length) lines.push(`Отдано не в руки: ${packs(vias.length)}`);
+  for (const v of vias) lines.push(`• №${v.no} ${v.addr} — ${(VIA_NAME.get(v.via) || 'иначе').toLowerCase()}${v.note ? ` (${v.note})` : ''}`);
   if (going && going.left) lines.push(`Ещё в рейсе: ${packs(going.left)}`);
   if (plan) lines.push(`План пути: ${far(plan)}`);
   return lines.join('\n');
@@ -3098,6 +3183,11 @@ function deliver(key, yes, fail = null) {
     p.st = yes ? 'done' : 'run';
     if (yes) p.doneT = Date.now();
     else delete p.doneT;
+    delete p.retry; // a second go is over, whichever way it went
+    if (!yes || fail) {
+      delete p.via;
+      delete p.viaNote;
+    }
     if (yes && fail) {
       p.fail = fail.why;
       p.failT = Date.now();
@@ -3378,7 +3468,7 @@ function navPanel(panel) {
       h('button', { class: 'link', type: 'button', 'aria-pressed': String(voice), onclick: () => { state.settings.voice = !voice; store.save(state); if (!voice) speak('Голос включён'); else speechSynthesis.cancel(); renderPanel(); } }, icon(voice ? 'sound' : 'mute', 18), voice ? 'Голос включён' : 'Голос выключен'),
       h('a', { class: 'link', href: navHref(stop), target: '_blank', rel: 'noopener' }, 'Google Maps'),
     ),
-    h('button', { class: 'link', type: 'button', onclick: () => openFail(stop.key) }, 'Не отдал: указать причину'),
+    h('button', { class: 'btn wide', type: 'button', onclick: () => openFail(stop.key) }, icon('cross', 20), 'Не отдал / соседу / в пачкомат'),
   );
   updateNav();
 }
@@ -3393,6 +3483,8 @@ function stopTags(s) {
     if (p.memo) memos.push(s.parcels.length > 1 ? `№${p.no}: ${p.memo}` : p.memo);
     // brought back from an earlier run: what went wrong there last time
     if (p.fail) memos.unshift('прошлый раз: ' + failText(p).toLowerCase());
+    // left for a second go in this run
+    if (p.retry && p.st === 'run') memos.unshift('второй заход: ' + (FAIL_NAME.get(p.retry) || '').toLowerCase() + (p.failNote ? ` (${p.failNote})` : ''));
   }
   return tagChips({ tags: [...tags], memo: memos.join('; ') });
 }
@@ -3426,8 +3518,10 @@ function saveHabit(book) {
 
 function finishRun() {
   const all = runParcels();
-  const back = all.filter((p) => p.st === 'run').length;
-  const failed = all.filter((p) => p.st === 'done' && p.fail).length;
+  // a house left for a second go and not come back to: not handed over, for the reason said the first time
+  const again = all.filter((p) => p.st === 'run' && p.retry);
+  const back = all.filter((p) => p.st === 'run').length - again.length;
+  const failed = all.filter((p) => p.st === 'done' && p.fail).length + again.length;
   const gone = all.length - back - failed;
   ask({
     title: 'Завершить рейс',
@@ -3435,6 +3529,13 @@ function finishRun() {
     yes: 'Завершить рейс',
     then: () => {
       stopNav();
+      for (const p of again) {
+        if (p.st !== 'run' || !p.retry) continue;
+        p.st = 'done';
+        p.fail = p.retry;
+        p.failT = Date.now();
+        delete p.retry;
+      }
       const sum = runSum();
       delete sum.left;
       dayLog().runs.push(sum);
@@ -3569,7 +3670,7 @@ function renderRun() {
       s.num ? noteChip(s, again) : null,
       stopTags(s),
       h('div', { class: 'row' }, leadBtn(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
-      h('button', { class: 'link', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал: указать причину'),
+      h('button', { class: 'btn wide', type: 'button', onclick: () => openFail(s.key) }, icon('cross', 20), 'Не отдал / соседу / в пачкомат'),
       setRight(s),
       s.num && !noteOf(s) ? addNote(s) : null,
     );
@@ -3598,7 +3699,7 @@ function renderRun() {
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
       else {
         main.push(h('div', { class: 'stop-act' }, leadBtn(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')));
-        main.push(h('button', { class: 'link', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал: указать причину'));
+        main.push(h('button', { class: 'btn wide', type: 'button', onclick: () => openFail(s.key) }, icon('cross', 20), 'Не отдал / соседу / в пачкомат'));
         // the courier's own order: this stop goes where he wants it, the stops after it are worked out again
         main.push(h('div', { class: 'stop-move', role: 'group', 'aria-label': 'Порядок' },
           h('button', { class: 'tool', type: 'button', disabled: at === 0, onclick: () => moveStop(s.key, 0) }, icon('first', 18), 'Следующим'),
