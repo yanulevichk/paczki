@@ -126,6 +126,7 @@ export class Plan {
     this.mpp0 = 156543.03392 * Math.cos((((lat0 + lat1) / 2) * Math.PI) / 180); // metres in a pixel at zoom 0
     this.names = data.names;
     this.flats = data.flats || {};
+    this.levels = data.levels || {}; // 'Street|10' -> storeys of the house
     this.pal = PALETTES.light;
     // Leaflet shows a half zoom step (15.5, 16.5 ...) by shrinking the tiles of the next whole zoom.
     // The drawing then makes its letters and thin lines bigger by as much, so they look the same on screen.

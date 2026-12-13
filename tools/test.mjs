@@ -9,6 +9,7 @@ import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLengt
 import { dist } from '../js/geo.js';
 import { learn, habitOf, habitText, KEEP } from '../js/habit.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
+import { flatId, normApt, recordOf, shareable, guessFloor, guessFromKnown, floorName, flatText, mergeBooks, sharedText, readShared } from '../js/flats.js';
 import { Plan } from '../js/plan.js';
 import { askClaude, parseAnswer, costOf, ReadError } from '../js/ocr.js';
 import { parseAddressCode, parseRoutingCode, labelCodes, mergeCodes, resolveCodes, fingerprint } from '../js/codes.js';
@@ -1292,4 +1293,48 @@ test('where an address usually falls in a run', () => {
   assert.equal(habitOf(book, 'Kabaty 99', 'Kabaty').street, true);
   // only the last runs are kept
   assert.equal(book.houses['Kabaty 7'].length, KEEP);
+});
+test('entrance, floor and the shared book of flats', () => {
+  assert.equal(flatId('Sielecka|10', ' 12 a'), 'Sielecka|10#12A');
+  assert.equal(normApt('m. 5'), '5');
+  // 40 flats in the entrance, 10 storeys: 4 a floor, from the parter up
+  assert.equal(guessFloor('1-40', 10, '1'), 0);
+  assert.equal(guessFloor('1-40', 10, '4'), 0);
+  assert.equal(guessFloor('1-40', 10, '5'), 1);
+  assert.equal(guessFloor('1-40', 10, '40'), 9);
+  assert.equal(guessFloor('41-80', 10, '57'), 4);
+  assert.equal(guessFloor('1-8;10-20', 5, '15'), 2);
+  assert.equal(guessFloor('1-40', 0, '5'), null, 'no storeys known');
+  assert.equal(guessFloor('1-3', 10, '2'), null, 'fewer flats than floors');
+  assert.equal(guessFloor('1-40', 10, '99'), null);
+  // two flats written down on different floors tell the rest
+  assert.equal(guessFromKnown([['3', 0], ['13', 2]], '27', 11), 5);
+  assert.equal(guessFromKnown([['3', 0], ['13', 2]], '1', 11), 0);
+  assert.equal(guessFromKnown([['3', 0]], '27', 11), null);
+  assert.equal(guessFromKnown([['3', 2], ['4', 2]], '27', 11), null);
+  assert.equal(floorName(0), 'партер');
+  assert.equal(floorName(3), '3 этаж');
+  assert.equal(flatText({ door: '2', floor: 3, code: '12#34' }), 'подъезд 2, 3 этаж, код 12#34');
+  assert.equal(flatText({ door: '2' }, 4), 'подъезд 2, примерно 4 этаж');
+  assert.equal(flatText(null), '');
+  // the courier's own record goes over the shared one, field by field
+  const own = { 'S|1#5': { floor: 2, code: '99', t: 5 } };
+  const shared = { 'S|1#5': { door: '1', floor: 1, lat: 52.1, lon: 21.1, t: 1 } };
+  assert.deepEqual(recordOf(own, shared, 'S|1', '5'), { door: '1', floor: 2, lat: 52.1, lon: 21.1, code: '99', t: 5 });
+  assert.equal(recordOf(own, shared, 'S|1', '6'), null);
+  // door codes never reach the shared file
+  assert.deepEqual(shareable({ door: '1', code: '99', asked: 3, t: 4 }), { door: '1', t: 4 });
+  assert.equal(shareable({ code: '99', asked: 3 }), null);
+  const merged = mergeBooks({ 'S|1#5': { door: '1', t: 1 } }, { 'S|1#5': { door: '2', code: 'x', t: 2 }, 'S|1#6': { asked: 1 }, bad: { door: '1', t: 1 } });
+  assert.deepEqual(merged, { 'S|1#5': { door: '2', t: 2 } });
+  assert.deepEqual(mergeBooks({ 'S|1#5': { door: '1', t: 9 } }, { 'S|1#5': { door: '2', t: 2 } }), { 'S|1#5': { door: '1', t: 9 } }, 'the newer record wins');
+  const text = sharedText(merged);
+  assert.deepEqual(readShared(text), merged);
+  assert.equal(readShared('hello'), null);
+  assert.deepEqual(readShared('{"v":1,"flats":{}}'), {});
+});
+
+test('the shared file of the site reads', async () => {
+  const file = await readFile(new URL('../doors.json', import.meta.url), 'utf8');
+  assert.ok(readShared(file));
 });

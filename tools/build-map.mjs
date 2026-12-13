@@ -442,6 +442,17 @@ for (const el of els) {
 }
 for (const list of Object.values(flats)) list.sort((a, b) => parseInt(a[1], 10) - parseInt(b[1], 10));
 
+// How many storeys a house has (building:levels of the buildings it stands in), to guess the floor of a flat.
+const levels = {};
+for (const s of spots.values()) {
+  let most = 0;
+  for (const b of s.homes) {
+    const n = parseInt(String((b.tags || {})['building:levels'] || ''), 10);
+    if (n > most && n < 60) most = n;
+  }
+  if (most > 1) levels[s.key] = most;
+}
+
 // ---------- roads ----------
 
 const roadWays = [];
@@ -708,6 +719,7 @@ const out = {
   doors: doors.filter((d) => inBox(d.at)).map((d) => [...pt(d.at), d.dir, d.text]),
   gates: gates.map((g) => [...pt(g.at), g.kind, g.dir]),
   flats,
+  levels,
 };
 
 const file = path.join(here, '..', 'data', 'map.json');
@@ -721,7 +733,7 @@ console.log(`  buildings ${buildings.length} (${points(buildings, (b) => b.rings
 console.log(`  roads ${roads.length} (${points(roads, (r) => r.pts.length)} points): ` + [0, 1, 2, 3, 4, 5, 6, 7, 8].map((c) => c + ':' + roads.filter((r) => r.cls === c).length).join(' '));
 console.log(`  one-way ${roads.filter((r) => r.flags & 1).length}, closed to traffic ${roads.filter((r) => r.flags & 2).length}, under buildings ${roads.filter((r) => r.flags & 4).length}, sidewalks left out ${dropped.sidewalks}`);
 console.log(`  street names ${names.length}, green ${green.length} (${points(green, (g) => g.rings[0].length)} points), water ${water.length}+${waterLines.length}, parking ${lots.length}, squares ${plaza.length}, rails ${rails.length}`);
-console.log(`  house numbers ${out.nums.length}, entrances ${out.doors.length} (${doors.filter((d) => d.text).length} labelled), gates ${gates.length}, houses with flats by entrance ${Object.keys(flats).length}`);
+console.log(`  house numbers ${out.nums.length}, entrances ${out.doors.length} (${doors.filter((d) => d.text).length} labelled), gates ${gates.length}, houses with flats by entrance ${Object.keys(flats).length}, houses with storeys ${Object.keys(levels).length}`);
 
 // ---------- the address base takes the same points ----------
 // The pin of a parcel must stand on the very house that carries its number on the drawing, so the address base

@@ -15,12 +15,13 @@ import { learn, habitOf, habitText } from './habit.js';
 import { ALL, FIRST_PIN, PIN_RE, accessKeys, pinOpens, entered, pinChanged, withPins, fileText, adminOpens } from './access.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
+import { flatId, recordOf, guessFloor, guessFromKnown, floorName, flatText, readShared, mergeBooks, sharedText, shareable } from './flats.js';
 import { play, wakeSound, setSound } from './sound.js';
 import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } from './ui.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 21;
+const VERSION = 22;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -116,6 +117,209 @@ function doorTags(where, apts = []) {
   if (!list) return null;
   const mine = new Set(apts.map((a) => doorFor(list, a)).filter(Boolean).map((d) => d.ref + '|' + d.range));
   return h('div', { class: 'doors', 'aria-label': 'Подъезды и квартиры' }, list.map((d) => h('span', { class: mine.has((d[0] || '') + '|' + d[1]) ? 'on' : null }, (d[0] ? `подъезд ${d[0]}: ` : '') + `кв. ${d[1]}`)));
+}
+
+// ---------- flats: entrance, floor, door code, the way in (js/flats.js) ----------
+// The courier's own records stay in the phone; the shared file (doors.json on the site) brings what the
+// others have written down, without the door codes.
+const FLATS = 'paczki.flats.v1';
+const FLATS_SHARED = 'paczki.flats.shared';
+const FLATS_EDIT = 'https://github.com/yanulevichk/paczki/edit/main/doors.json';
+const ASK_AGAIN = 30 * 24 * 3600 * 1000; // a flat the courier skipped is asked about again after a month
+let flatsOwn = null;
+let flatsShared = null;
+const readBook = (k) => {
+  try {
+    const v = JSON.parse(localStorage.getItem(k));
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+};
+const ownFlats = () => (flatsOwn = flatsOwn || readBook(FLATS));
+const sharedFlats = () => (flatsShared = flatsShared || readBook(FLATS_SHARED));
+function saveFlats() {
+  try {
+    localStorage.setItem(FLATS, JSON.stringify(ownFlats()));
+  } catch {}
+}
+/** The shared file of the site; the last copy stays for when there is no signal. */
+async function loadSharedFlats() {
+  try {
+    const res = await fetch('./doors.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const book = readShared(await res.text());
+    if (!book) return;
+    flatsShared = book;
+    try {
+      localStorage.setItem(FLATS_SHARED, JSON.stringify(book));
+    } catch {}
+  } catch {}
+}
+
+const houseKey = (where) => noteKey(where);
+const doorsOfKey = (where) => ((!where.far || where.zone) && !(where.c || where.city) ? (where.s ?? where.street) + '|' + (where.n ?? where.num ?? '') : '');
+const levelsOf = (where) => (plan && plan.levels && doorsOfKey(where) && plan.levels[doorsOfKey(where)]) || 0;
+const flatRec = (where, apt) => recordOf(ownFlats(), sharedFlats(), houseKey(where), apt);
+
+/** All that is written down about the flats of one house: [[apt, record], ...]. */
+function flatsOfHouse(where) {
+  const pre = houseKey(where) + '#';
+  const out = new Map();
+  for (const book of [sharedFlats(), ownFlats()]) {
+    for (const [k, v] of Object.entries(book)) {
+      if (!k.startsWith(pre) || k.length === pre.length) continue;
+      const apt = k.slice(pre.length);
+      out.set(apt, { ...(out.get(apt) || {}), ...v });
+    }
+  }
+  return [...out];
+}
+
+/** About which floor: from the entrance's flats and the storeys of the house, else from the floors written down for its other flats. */
+function floorGuess(where, apt, door) {
+  const levels = levelsOf(where);
+  const d = doorFor(doorsOf(where), apt);
+  const g = d ? guessFloor(d.range, levels, apt) : null;
+  if (g !== null) return g;
+  const known = flatsOfHouse(where).filter(([, r]) => r.floor !== undefined && r.floor !== '' && (!door || r.door === undefined || String(r.door) === String(door)));
+  return guessFromKnown(known.map(([a, r]) => [a, r.floor]), apt, levels);
+}
+
+/** "подъезд 2, 3 этаж, код 1234" for a flat: the couriers' records first, then the map, then a guess. */
+function flatInfo(where, apt) {
+  const rec = { ...(flatRec(where, apt) || {}) };
+  const d = doorFor(doorsOf(where), apt);
+  if ((rec.door === undefined || rec.door === '') && d && d.ref) rec.door = d.ref;
+  const sure = rec.floor !== undefined && rec.floor !== '';
+  const text = flatText(rec, sure || !apt ? null : floorGuess(where, apt, rec.door));
+  return (rec.door === undefined || rec.door === '') && d ? [doorName(d), text].filter(Boolean).join(', ') : text;
+}
+
+/** Where to walk to for a flat: the way in a courier has put on the map, else the entrance from the map. */
+function wayIn(where, apt) {
+  const rec = flatRec(where, apt);
+  if (rec && rec.lat !== undefined) return { lat: rec.lat, lon: rec.lon, mine: true };
+  const d = doorFor(doorsOf(where), apt);
+  const door = rec && rec.door !== undefined && rec.door !== '' ? String(rec.door) : d && d.ref ? String(d.ref) : '';
+  if (door) {
+    const same = flatsOfHouse(where).find(([, r]) => r.lat !== undefined && String(r.door ?? '') === door);
+    if (same) return { lat: same[1].lat, lon: same[1].lon, mine: true };
+  }
+  if (d) return d;
+  const house = flatRec(where, '');
+  return house && house.lat !== undefined ? { lat: house.lat, lon: house.lon, mine: true } : null;
+}
+
+/** Was the courier asked about this flat lately, or is it known well enough not to ask? */
+function knownFlat(where, apt) {
+  const own = ownFlats()[flatId(houseKey(where), apt)];
+  if (own && own.asked && Date.now() - own.asked < ASK_AGAIN) return true;
+  const rec = flatRec(where, apt);
+  return !!rec && rec.door !== undefined && rec.door !== '' && rec.floor !== undefined && rec.floor !== '';
+}
+
+/** Put down what the courier has said about a flat (empty fields are dropped). */
+function keepFlat(where, apt, fields) {
+  const id = flatId(houseKey(where), apt);
+  const rec = { ...(ownFlats()[id] || {}), ...fields, t: Date.now() };
+  for (const k of Object.keys(rec)) if (rec[k] === '' || rec[k] === undefined || rec[k] === null) delete rec[k];
+  ownFlats()[id] = rec;
+  saveFlats();
+}
+
+let aiming = null; // { where, apt, after }: the way in to a flat is being put on the map
+
+/** The sheet of one flat: entrance and floor in a tap each, the door code, the way in on the map. */
+function openFlat(where, apt, after = null, asking = false) {
+  const rec = flatRec(where, apt) || {};
+  const d = doorFor(doorsOf(where), apt);
+  const list = doorsOf(where) || [];
+  const refs = [...new Set(list.map((x) => x[0]).filter((r) => r && r.length <= 3))];
+  let door = rec.door !== undefined && rec.door !== '' ? String(rec.door) : d && d.ref ? String(d.ref) : '';
+  const guess = !apt || (rec.floor !== undefined && rec.floor !== '') ? null : floorGuess(where, apt, door);
+  let floor = rec.floor !== undefined && rec.floor !== '' ? Number(rec.floor) : guess;
+  let touched = false;
+  const levels = levelsOf(where);
+  const top = Math.max(levels > 1 ? levels - 1 : 10, floor || 0);
+  const chips = (name, items, now, set) => {
+    const box = h('div', { class: 'seg wrap', role: 'group', 'aria-label': name });
+    const draw = (v) => fill(box, ...items.map(([value, text]) => h('button', { type: 'button', 'aria-pressed': String(value === v), onclick: () => { const next = value === v ? null : value; set(next); draw(next); } }, text)));
+    draw(now);
+    return box;
+  };
+  const doorItems = (refs.length ? refs : ['1', '2', '3', '4', '5', '6']).map((r) => [r, r]);
+  if (door && !doorItems.some(([v]) => v === door)) doorItems.push([door, door]);
+  const floorItems = Array.from({ length: Math.min(top, 30) + 1 }, (_, i) => [i, i === 0 ? 'партер' : String(i)]);
+  const code = h('input', { class: 'input', id: 'flat-code', type: 'text', autocomplete: 'off', autocapitalize: 'characters', maxlength: '24', placeholder: 'например 12#3456' });
+  code.value = rec.code || '';
+  const own = ownFlats()[flatId(houseKey(where), apt)] || {};
+  const done = () => {
+    closeSheet();
+    if (after) after();
+  };
+  const keep = () => keepFlat(where, apt, { door: door || '', floor: floor === null || floor === undefined ? '' : floor, code: code.value.trim(), asked: Date.now() });
+  const save = () => {
+    keep();
+    toast('Записал: ' + (flatInfo(where, apt) || 'пусто'), 'good');
+    done();
+    render();
+  };
+  const skip = () => {
+    if (asking) keepFlat(where, apt, { asked: Date.now() });
+    done();
+  };
+  const aim = () => {
+    if (touched || code.value.trim() !== (rec.code || '')) keep(); // what was chosen is not lost while the way in is put on the map
+    closeSheet();
+    const at = wayIn(where, apt) || { lat: where.lat, lon: where.lon };
+    aiming = { where, apt, after };
+    found = null;
+    setTab('map');
+    renderMap();
+    if (map && at.lat !== undefined) map.setView([at.lat, at.lon], Math.max(map.getZoom(), 19));
+  };
+  openSheet({
+    title: place(where) + (apt ? `, кв. ${apt}` : ''),
+    body: [
+      asking ? h('p', { class: 'hint' }, 'Запомню для следующей пачки сюда. Выбери, что знаешь, остальное пропусти.') : null,
+      h('p', { class: 'lead' }, 'Подъезд'),
+      chips('Подъезд', doorItems, door || null, (v) => { door = v || ''; touched = true; }),
+      apt ? h('p', { class: 'lead' }, 'Этаж') : null,
+      apt ? chips('Этаж', floorItems, floor ?? null, (v) => { floor = v; touched = true; }) : null,
+      apt && guess !== null ? h('p', { class: 'hint' }, `Отмечен примерный этаж (${floorName(guess)}), посчитан по квартирам подъезда. Поправь, если не так.`) : null,
+      h('div', { class: 'field' }, h('label', { for: 'flat-code' }, 'Код домофона (только в этом телефоне)'), code),
+      h('button', { class: 'btn wide', type: 'button', onclick: aim }, icon('go-arrive', 20), own.lat !== undefined ? 'Передвинуть вход на карте' : 'Поставить вход на карте'),
+      own.lat !== undefined ? h('button', { class: 'link', type: 'button', onclick: () => { keepFlat(where, apt, { lat: '', lon: '' }); toast('Точка входа убрана'); done(); render(); } }, 'Убрать мою точку входа') : null,
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: save }, 'Сохранить'), h('button', { class: 'btn', type: 'button', onclick: skip }, asking ? 'Пропустить' : 'Отмена')),
+      asking ? h('button', { class: 'link', type: 'button', onclick: () => { state.settings.askFlat = false; store.save(state); skip(); toast('Больше не спрашиваю. Включить можно в настройках.'); } }, 'Не спрашивать после «Отдал»') : null,
+    ],
+  });
+}
+
+/** The way in is where the circle stands. */
+function aimHere() {
+  const c = map.getCenter();
+  const { where, apt, after } = aiming;
+  aiming = null;
+  keepFlat(where, apt, { lat: +c.lat.toFixed(6), lon: +c.lng.toFixed(6) });
+  toast('Вход записан: веду теперь сюда', 'good');
+  renderMap();
+  if (state.run) reroute({ keep: true });
+  if (after) after();
+}
+
+/** After "Отдал": one flat of the stop that the app knows nothing sure about, asked once. */
+function askFlatAfter(stop) {
+  if (state.settings.askFlat === false || !stop || !stop.num || stop.far) return;
+  const p = stop.parcels.find((x) => x.apt && !knownFlat(stop, x.apt));
+  if (p) setTimeout(() => openFlat(stop, p.apt, null, true), 350);
+}
+
+/** A row that tells entrance, floor and code of a flat, and opens it for editing. */
+function flatChip(where, apt, after) {
+  const text = flatInfo(where, apt);
+  return h('button', { class: 'note flat', type: 'button', 'aria-label': (apt ? `Квартира ${apt}: ` : 'Вход: ') + (text || 'ничего не записано') + '. Изменить', onclick: () => openFlat(where, apt, after) }, icon('go-arrive', 20), h('span', null, (apt ? `кв. ${apt}: ` : '') + (text || (apt ? 'подъезд и этаж не записаны' : 'отметить вход в дом'))));
 }
 
 // ---------- parcels ----------
@@ -2279,10 +2483,19 @@ const clampWant = (v) => Math.max(1, Math.min(999, Math.round(Number(v)) || 1));
 
 function renderPanel() {
   const panel = $('panel');
-  $('aim').hidden = !placing;
+  $('aim').hidden = !placing && !aiming;
   // do not rebuild the panel under the finger while the number of parcels is being typed
   const typing = document.activeElement && document.activeElement.classList.contains('want');
-  if (typing && !placing && !pick && !found && !state.run) return;
+  if (typing && !placing && !aiming && !pick && !found && !state.run) return;
+
+  if (aiming) {
+    fill(panel,
+      h('p', { class: 'lead' }, 'Подвинь карту так, чтобы кружок встал на вход: ', h('b', null, place(aiming.where) + (aiming.apt ? `, кв. ${aiming.apt}` : ''))),
+      h('p', { class: 'hint' }, 'Ставь туда, куда идёшь пешком: дверь подъезда, калитка, арка во двор. Дальше приложение ведёт сюда.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: aimHere }, 'Вход здесь'), h('button', { class: 'btn', type: 'button', onclick: () => { aiming = null; renderMap(); } }, 'Отмена')),
+    );
+    return;
+  }
 
   if (nav && navStop()) {
     navPanel(panel);
@@ -2444,22 +2657,26 @@ function placeHere() {
 
 /** ", подъезд 2" for a parcel whose flat the map can place behind an entrance; '' otherwise. */
 const doorText = (p) => {
-  const d = doorFor(doorsOf(p), p.apt);
-  return d ? ', ' + doorName(d) : '';
+  if (p.far && !p.zone) return '';
+  const text = flatInfo(p, p.apt);
+  return text ? ', ' + text : '';
 };
 
-/** Where to lead: the entrance, when every parcel still to hand over here goes through the same known one. */
+/**
+ * Where to lead: the way in, when every parcel still to hand over here goes through the same one: the point a
+ * courier has put on the map for the flat (or for its entrance, or for the whole house), else the entrance the
+ * map knows for the flat.
+ */
 function target(stop) {
-  const list = doorsOf(stop);
-  if (!list || !stop.parcels) return stop;
-  const doors = new Map();
+  if (!stop.parcels || (stop.far && !stop.zone)) return stop;
+  const ways = new Map();
   for (const p of stop.parcels) {
     if (p.st === 'done') continue;
-    const d = doorFor(list, p.apt);
-    if (!d) return stop;
-    doors.set(d.ref + '|' + d.range, d);
+    const w = wayIn(stop, p.apt);
+    if (!w) return stop;
+    ways.set(w.lat.toFixed(6) + ',' + w.lon.toFixed(6), w);
   }
-  return doors.size === 1 ? [...doors.values()][0] : stop;
+  return ways.size === 1 ? [...ways.values()][0] : stop;
 }
 
 /** A house that is not in the run: Google Maps leads there. (A rough mark is given as the address itself.) */
@@ -2509,6 +2726,11 @@ function openStop(key) {
     ),
   );
   body.push(doorTags(stop, stop.parcels.map((p) => p.apt)));
+  // entrance, floor and the way in, for each flat of the stop (or for the house, when the parcels name no flat)
+  if (stop.num && (!stop.far || stop.zone)) {
+    const apts = [...new Set(stop.parcels.map((p) => p.apt || ''))];
+    for (const apt of apts.length > 1 ? apts.filter(Boolean) : apts) body.push(flatChip(stop, apt, () => openStop(key)));
+  }
   // a note belongs to a house, so a point without a house number cannot carry one
   if (stop.num) body.push(noteChip(stop, () => openStop(key)) || h('button', { class: 'link', type: 'button', onclick: () => openNote(stop, () => openStop(key)) }, 'Добавить заметку: код, подъезд, этаж'));
   if (inRun) {
@@ -2825,6 +3047,7 @@ function deliver(key, yes, fail = null) {
     }
   }
   if (fail) toast('Не отдал: ' + (FAIL_NAME.get(fail.why) || '').toLowerCase(), 'good');
+  const handed = yes && !fail ? runStops().find((s) => s.key === key) : null;
   // handed over the stop being led to: the leading turns to the next stop before the screens are drawn again
   const leading = yes && nav && nav.key === key;
   const next = leading ? runStops().find((s) => !s.done) || null : null;
@@ -2845,6 +3068,8 @@ function deliver(key, yes, fail = null) {
       speak('Всё отдано');
     }
   }
+  // the entrance and the floor of a flat that is not known yet, asked once while the courier is still there
+  askFlatAfter(handed);
 }
 
 function fromMe() {
@@ -3081,6 +3306,7 @@ function navPanel(panel) {
     h('p', { class: 'hint' }, parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (left > 1 ? ` · после него ещё ${addrs(left - 1)}` : ' · последний адрес')),
     stopTags(stop),
     stop.num ? noteChip(stop, () => renderPanel()) : null,
+    target(stop).mine ? h('p', { class: 'hint' }, 'Веду к входу, который отметили курьеры.') : null,
     h('div', { class: 'row nav-row' },
       h('button', { class: 'btn go nav-done', type: 'button', onclick: () => deliver(stop.key, true) }, icon('check', 22), left > 1 ? 'Отдал, дальше' : 'Отдал'),
       h('button', { class: 'btn', type: 'button', onclick: stopNav }, 'Стоп'),
@@ -3537,6 +3763,16 @@ function openSettings() {
       h('p', { class: 'hint' }, 'Порядок объезда телефон считает сам, по дорогам района, и без интернета. Кроме длины он учитывает односторонние улицы, запреты поворотов, шлагбаумы, развороты и сторону улицы: к дому на большой дороге лучше подъехать так, чтобы он был справа. Соседние дома идут пешком. Адреса и порядок никуда не отправляются.'),
     ),
     block(
+      'Подъезды и этажи',
+      h('p', { class: 'hint' }, flatsCount()),
+      toggle('Спрашивать подъезд и этаж после «Отдал»', state.settings.askFlat !== false, (on) => { state.settings.askFlat = on; store.save(state); }),
+      h('p', { class: 'hint' }, 'Один раз на квартиру: подъезд и этаж в два нажатия, код по желанию. Потом это видно у пачки сразу, и ведение идёт прямо к нужному входу.'),
+      admin
+        ? h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); openFlatsFile(); } }, 'Собрать общую базу для всех')
+        : h('button', { class: 'btn wide', type: 'button', onclick: sendFlats }, 'Отправить мои записи администратору'),
+      h('p', { class: 'hint' }, admin ? 'Курьеры присылают свои записи сообщением. Ты собираешь их в один файл на GitHub, и через минуту все телефоны видят подъезды и этажи друг друга. Коды домофонов в общий файл не попадают.' : 'Администратор соберёт записи всех курьеров в общую базу. Коды домофонов не отправляются, они остаются в этом телефоне.'),
+    ),
+    block(
       'Заметки к домам',
       h('p', { class: 'hint' }, noted ? `Заметок: ${noted}. Они хранятся только в этом телефоне и остаются, когда пачки и рейс стёрты.` : 'Нажми на дом на карте или открой остановку и запиши код домофона, подъезд, этаж. Заметка покажется сама, когда на этот адрес придёт следующая пачка.'),
       noted ? h('button', { class: 'btn danger', type: 'button', onclick: () => ask({ title: 'Стереть заметки', text: `Сотрутся заметки ко всем домам (${noted}). Вернуть их будет нельзя.`, yes: 'Стереть заметки', danger: true, then: () => { state.notes = {}; commit(); toast('Заметки стёрты'); } }) }, 'Стереть все заметки') : null,
@@ -3854,6 +4090,95 @@ function numBlock(block) {
  * The one who sorts sets the pins: the app writes the new access.json, puts it on the clipboard,
  * and opens the file on GitHub, where he pastes it and saves.
  */
+/** "Записано квартир: 12 твоих, 40 в общей базе." */
+function flatsCount() {
+  const mine = Object.values(ownFlats()).filter((r) => r.door !== undefined || r.floor !== undefined || r.lat !== undefined || r.code).length;
+  const all = Object.keys(sharedFlats()).length;
+  return mine || all ? `Записано: твоих ${mine}, в общей базе ${all}.` : 'Пока ничего не записано.';
+}
+
+/** What a courier has written down, without the door codes: as a message to the administrator. */
+async function sendFlats() {
+  const mine = {};
+  for (const [k, v] of Object.entries(ownFlats())) {
+    const r = shareable(v);
+    if (r) mine[k] = r;
+  }
+  if (!Object.keys(mine).length) {
+    toast('Отправлять пока нечего: запиши подъезд и этаж хотя бы одной квартиры', 'bad');
+    return;
+  }
+  const text = sharedText(mine);
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: 'Подъезды и этажи', text });
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Скопировал. Вставь в сообщение администратору.', 'good');
+  } catch {
+    toast('Не получилось скопировать', 'bad');
+  }
+}
+
+/** The administrator gathers the couriers' records and his own into doors.json on GitHub. */
+function openFlatsFile() {
+  let book = mergeBooks(sharedFlats(), ownFlats());
+  const said = h('p', { class: 'hint', role: 'status' });
+  const tell = () => { said.textContent = `В файле будет квартир: ${Object.keys(book).length} (общая база и твои записи).`; };
+  tell();
+  const paste = h('textarea', { class: 'pin-file', rows: '5', id: 'flats-paste', placeholder: 'Вставь сюда то, что прислал курьер' });
+  const out = h('div', { class: 'pin-out', hidden: true });
+  const add = () => {
+    const got = readShared(paste.value);
+    if (!got) {
+      said.textContent = 'Это не записи из приложения. Вставь сообщение курьера целиком.';
+      return;
+    }
+    const before = Object.keys(book).length;
+    book = mergeBooks(book, got);
+    paste.value = '';
+    said.textContent = `Добавил: квартир было ${before}, стало ${Object.keys(book).length}.`;
+  };
+  const make = async () => {
+    const text = sharedText(book);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {}
+    const area = h('textarea', { class: 'pin-file', readonly: true, rows: '8', 'aria-label': 'Новый файл doors.json' });
+    area.value = text;
+    area.addEventListener('focus', () => area.select());
+    fill(out,
+      h('p', { class: 'lead' }, copied ? 'Файл скопирован. Теперь:' : 'Скопируй текст ниже (выдели всё и «Копировать»). Потом:'),
+      h('ol', { class: 'steps' },
+        h('li', null, 'Открой файл на GitHub кнопкой ниже и войди в GitHub, если попросит.'),
+        h('li', null, 'Выдели в файле всё и вставь скопированное.'),
+        h('li', null, 'Нажми «Commit changes».'),
+      ),
+      h('a', { class: 'btn go wide', href: FLATS_EDIT, target: '_blank', rel: 'noopener' }, 'Открыть doors.json на GitHub'),
+      area,
+      h('p', { class: 'hint' }, 'Через минуту телефоны курьеров подхватят базу при следующем открытии приложения.'),
+    );
+    out.hidden = false;
+  };
+  openSheet({
+    title: 'Общая база подъездов',
+    body: [
+      h('div', { class: 'field' }, h('label', { for: 'flats-paste' }, 'Записи курьера'), paste),
+      h('button', { class: 'btn wide', type: 'button', onclick: add }, 'Добавить записи курьера'),
+      said,
+      h('button', { class: 'btn primary wide', type: 'button', onclick: make }, 'Подготовить файл'),
+      out,
+    ],
+  });
+}
+
 function openPins() {
   const keys = [...db.zones.map((z) => z.id), ALL];
   const rows = keys.map((k) => {
@@ -3961,6 +4286,7 @@ async function askVersion() {
     if (v > VERSION) newer = v;
   } catch {}
   checkAccess();
+  loadSharedFlats();
   freshen();
 }
 
@@ -4116,6 +4442,7 @@ async function boot() {
   setTimeout(retryAway, 1500);
   if (db.zones.length > 1 && !loggedIn()) askHome();
   checkAccess();
+  loadSharedFlats();
   try {
     const hello = sessionStorage.getItem(HELLO);
     sessionStorage.removeItem(HELLO);
