@@ -7,6 +7,7 @@ import { readLabelText, decide, resolveFields, findParcelCode } from '../js/matc
 import { parseAnyAddress, houseReadings, awayGuesses, ownRows, choosePlace, ownStreet, nextDoors, sameStreet, nearStreet, plainStreet, tidyPostcode } from '../js/away.js';
 import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLength } from '../js/planner.js';
 import { dist } from '../js/geo.js';
+import { learn, habitOf, habitText, KEEP } from '../js/habit.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
 import { Plan } from '../js/plan.js';
 import { askClaude, parseAnswer, costOf, ReadError } from '../js/ocr.js';
@@ -1271,4 +1272,24 @@ test('a district can go by a new number on the phone, while the parcels and the 
   base.labels = { 3: '3500' };
   assert.equal(base.nameOf('3'), 'район 3', 'the pile mark stays what is written on the parcels');
   assert.ok(base.isHome('1250'));
+});
+test('where an address usually falls in a run', () => {
+  const run = (...keys) => keys.map((k) => ({ key: k, street: k.split(' ')[0] }));
+  let book = null;
+  // Kabaty 7 last in 8 runs of 10, in the middle in 2
+  for (let i = 0; i < 10; i++) book = learn(book, i < 8 ? run('A 1', 'B 2', 'C 3', 'Kabaty 7') : run('A 1', 'Kabaty 7', 'B 2', 'C 3', 'D 4'));
+  const h = habitOf(book, 'Kabaty 7', 'Kabaty');
+  assert.deepEqual(h, { part: 2, times: 8, of: 10, street: false });
+  assert.match(habitText(h), /в конце рейса \(8 из 10\).*задней двери/);
+  assert.equal(habitOf(book, 'A 1', 'A').part, 0);
+  // too few runs, or no clear part: nothing is said
+  assert.equal(habitOf(learn(null, run('A 1', 'B 2', 'C 3')), 'A 1', 'A'), null);
+  assert.equal(learn(null, run('A 1', 'B 2')), null);
+  let mixed = null;
+  for (let i = 0; i < 6; i++) mixed = learn(mixed, i % 2 ? run('X 1', 'B 2', 'C 3') : run('B 2', 'C 3', 'X 1'));
+  assert.equal(habitOf(mixed, 'X 1', 'X'), null);
+  // a new house of a known street is told by its street
+  assert.equal(habitOf(book, 'Kabaty 99', 'Kabaty').street, true);
+  // only the last runs are kept
+  assert.equal(book.houses['Kabaty 7'].length, KEEP);
 });

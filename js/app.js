@@ -11,6 +11,7 @@ import { aiRead, checkModel, warmLocalOcr, costOf, MODELS } from './ocr.js';
 import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
 import { registryFind, osmFind, osmAbout, photonFind } from './services.js';
 import { Roads } from './roads.js';
+import { learn, habitOf, habitText } from './habit.js';
 import { ALL, FIRST_PIN, PIN_RE, accessKeys, pinOpens, entered, pinChanged, withPins, fileText, adminOpens } from './access.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
@@ -19,7 +20,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 20;
+const VERSION = 21;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -1429,7 +1430,7 @@ function finish(job, p, note = '') {
   job.parcelId = p.id;
   job.title = label(p);
   // The number of the parcel and whose it is are on its emblem. A parcel known by its postcode alone has it in the title already.
-  job.note = [p.far && p.pc && p.n ? pcText(p.pc) : '', p.st === 'run' ? 'сразу в рейс' : '', note, roughText(p), noteOf(p) ? 'есть заметка' : ''].filter(Boolean).join(', ');
+  job.note = [p.far && p.pc && p.n ? pcText(p.pc) : '', p.st === 'run' ? 'сразу в рейс' : '', note, roughText(p), noteOf(p) ? 'есть заметка' : '', p.far ? '' : habitText(habitOf(habitBook(), keyOf(p), p.s))].filter(Boolean).join(', ');
   // the photo stays while the address may still have to be set right by it
   if (!job.rough && !job.check) job.thumb = '';
   // a stranger is worth a look at the screen even though it went onto the map by itself
@@ -1440,7 +1441,9 @@ function finish(job, p, note = '') {
     showStamp(p.zone ? 'sort z' + db.markOf(p.zone) : 'sort away', sideText(p), label(p) + (pile ? ` · в куче ${pile}` : ''), { icon: 'map', go: () => showParcel(p) }, p.zone ? db.markOf(p.zone) : '✕');
     return;
   }
-  showStamp(sideTone(p), sideText(p), label(p), { icon: 'map', go: () => showParcel(p) }, p.no);
+  // where this address usually falls in a run, so that the parcel goes to its place in the van at once
+  const habit = p.far ? null : habitOf(habitBook(), keyOf(p), p.s);
+  showStamp(sideTone(p), sideText(p), label(p) + (habit ? ' · ' + ['к кабине', 'в середину', 'к двери'][habit.part] : ''), { icon: 'map', go: () => showParcel(p) }, p.no);
 }
 
 function failed(job, note) {
@@ -2808,6 +2811,8 @@ function deliver(key, yes, fail = null) {
     if (p.st === 'pool' || keyOf(p) !== key) continue;
     if (yes && fail && p.st === 'done' && !p.fail) continue; // a parcel already handed over there stays so
     p.st = yes ? 'done' : 'run';
+    if (yes) p.doneT = Date.now();
+    else delete p.doneT;
     if (yes && fail) {
       p.fail = fail.why;
       p.failT = Date.now();
@@ -3110,6 +3115,26 @@ function reverseRun() {
   reroute({ keep: true });
 }
 
+// where the addresses usually fall in a run (js/habit.js), kept apart from the parcels: "Начать заново" keeps it
+const HABIT = 'paczki.habit.v1';
+let habitCache;
+function habitBook() {
+  if (habitCache === undefined) {
+    try {
+      habitCache = JSON.parse(localStorage.getItem(HABIT)) || null;
+    } catch {
+      habitCache = null;
+    }
+  }
+  return habitCache;
+}
+function saveHabit(book) {
+  habitCache = book;
+  try {
+    localStorage.setItem(HABIT, JSON.stringify(book));
+  } catch {}
+}
+
 function finishRun() {
   const all = runParcels();
   const back = all.filter((p) => p.st === 'run').length;
@@ -3124,6 +3149,12 @@ function finishRun() {
       const sum = runSum();
       delete sum.left;
       dayLog().runs.push(sum);
+      // the order the stops were handed over in is remembered, for telling later where an address goes in the van
+      const handed = runStops()
+        .filter((s) => s.done && !s.failed)
+        .map((s, i) => ({ key: s.key, street: s.parcels[0].s || '', t: Math.max(...s.parcels.map((p) => p.doneT || 0)), i }))
+        .sort((a, b) => a.t - b.t || a.i - b.i);
+      saveHabit(learn(habitBook(), handed));
       // the parcels not handed over go back to the heap with their reason
       for (const p of state.parcels) if (p.st === 'done' && p.fail) p.st = 'pool';
       state.parcels = state.parcels.filter((p) => p.st !== 'done');
