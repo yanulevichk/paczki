@@ -11,7 +11,7 @@ import { aiRead, checkModel, warmLocalOcr, costOf, MODELS } from './ocr.js';
 import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
 import { registryFind, osmFind, osmAbout, photonFind } from './services.js';
 import { Roads } from './roads.js';
-import { ALL, FIRST_PIN, PIN_RE, accessKeys, pinOpens, entered, pinChanged, withPins, fileText } from './access.js';
+import { ALL, FIRST_PIN, PIN_RE, accessKeys, pinOpens, entered, pinChanged, withPins, fileText, adminOpens } from './access.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
 import { play, wakeSound, setSound } from './sound.js';
@@ -19,7 +19,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 19;
+const VERSION = 20;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -592,6 +592,7 @@ async function startCamera() {
       await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
     } catch {}
     camState = 'live';
+    liveSeen = Date.now();
     liveStart();
     try {
       if (navigator.wakeLock && !wake) {
@@ -683,6 +684,11 @@ function thumbOf(canvas) {
 }
 
 function shoot() {
+  liveSeen = Date.now();
+  if (camState === 'rest') {
+    startCamera();
+    return;
+  }
   if (camState !== 'live') {
     $('file').click();
     return;
@@ -723,6 +729,17 @@ let liveRun = 0;
 let liveTurn = 0;
 let liveQuiet = 0; // the code reader did not load: no new try before this moment
 let sight = null; // { sig, track, since, at, shot, codes }: the label in sight
+// The battery: with no label in sight the finder looks only once a second, and after two quiet minutes
+// the camera is let go altogether (and the screen may dim) until the button or a touch wakes it.
+let liveSeen = 0; // the last moment a code was in sight or the screen was touched
+const LIVE_IDLE = 15000;
+const LIVE_REST = 120000;
+
+function restCamera() {
+  stopCamera();
+  camState = 'rest';
+  renderFinder();
+}
 
 const liveWanted = () => tab === 'scan' && camState === 'live' && !document.hidden && state.settings.shoot !== false;
 
@@ -745,8 +762,15 @@ async function liveTick(run) {
     if (!sheetOpen() && queue.length + busy < 2 && Date.now() >= liveQuiet) await liveLook();
   } catch {}
   if (run !== liveRun) return; // stopped meanwhile, and maybe started anew
-  // a slow phone looks less often, so that the picture in the finder stays smooth
-  liveTimer = liveWanted() ? setTimeout(() => liveTick(run), Math.max(220, Math.round((performance.now() - t0) * 1.5))) : 0;
+  const quiet = Date.now() - liveSeen;
+  if (quiet > LIVE_REST && !queue.length && !busy && !sheetOpen()) {
+    liveTimer = 0;
+    restCamera();
+    return;
+  }
+  // a slow phone looks less often, so that the picture in the finder stays smooth; nothing in sight, once a second
+  const pause = Math.max(quiet > LIVE_IDLE ? 1000 : 220, Math.round((performance.now() - t0) * 1.5));
+  liveTimer = liveWanted() ? setTimeout(() => liveTick(run), pause) : 0;
 }
 
 async function liveLook() {
@@ -760,6 +784,7 @@ async function liveLook() {
     return;
   }
   const now = Date.now();
+  if (codes && codes.sig) liveSeen = now;
   if (sight && now - sight.at > GONE) sight = null;
   if (!codes || !codes.sig) {
     if (!sight || now - sight.at > 1500) liveText(frame, now);
@@ -1574,13 +1599,14 @@ function renderFinder() {
   msg.hidden = camState === 'live';
   msg.textContent = {
     off: 'Включаю камеру',
+    rest: 'Камера выключилась, чтобы беречь батарею: две минуты не было этикеток. Нажми «Включить камеру».',
     denied: 'Камера для этого сайта закрыта. Разреши её в настройках браузера или нажми кнопку внизу: она откроет камеру телефона.',
     none: 'Камера здесь не включилась. Кнопка внизу откроет камеру телефона или выбор фото.',
   }[camState] || '';
   const caps = camState === 'live' && track && track.getCapabilities ? track.getCapabilities() : {};
   $('torch-btn').hidden = !caps.torch;
   const check = state.run && scanMode === 'check';
-  $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : 'Открыть камеру';
+  $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : camState === 'rest' ? 'Включить камеру' : 'Открыть камеру';
   const chip = $('engine-chip');
   const claude = aiOn() && !aiResting();
   chip.textContent = claude ? (state.settings.engine === 'ai' ? 'Код, потом Claude' : 'Код, телефон, Claude') : aiResting() ? 'Код и телефон, Claude молчит' : 'Код и телефон';
@@ -2139,7 +2165,11 @@ function locate() {
   if (me && Date.now() - me.t < 30000) panToMe();
   else follow = true;
   map.locate({ watch: true, enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+  // the battery: the GPS is watched for a minute and a half after a press, not for as long as the map is open
+  clearTimeout(locTimer);
+  locTimer = setTimeout(() => map && map.stopLocate(), 90000);
 }
+let locTimer = 0;
 
 function panToMe() {
   const away = db.isInside(me.lat, me.lon) ? 0 : db.distToHome(me.lat, me.lon);
@@ -2925,7 +2955,8 @@ function onNavFix(pos) {
   }
   if (map) {
     drawMe();
-    if (Date.now() > nav.pauseUntil) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17), { animate: true });
+    // standing still, the map is not moved anew (and not redrawn) at every fix
+    if (Date.now() > nav.pauseUntil && (!prev || dist([prev.lat, prev.lon], [me.lat, me.lon]) > 3)) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17), { animate: true });
   }
   const off = nav.route ? progressOn(nav.route, me).off : Infinity;
   if (!nav.route || (off > NAV_OFF + Math.min(me.acc || 0, 40) && Date.now() - nav.routeAt > 4000)) planNav();
@@ -3400,6 +3431,8 @@ function openSettings() {
   const houses = db.streets.reduce((n, s) => n + s.nums.size, 0);
   const noted = Object.keys(state.notes).length;
   const offline = h('p', { class: 'hint', role: 'status' }, 'Чтение на телефоне скачивается один раз, около 4 МБ, и потом работает без интернета.');
+  const fetchReading = h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await Promise.all([warmLocalOcr(), warmCodes()])).every(Boolean) ?'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон');
+  const admin = isAdmin();
   const body = [
     block(
       'Новый день или новый заход',
@@ -3411,17 +3444,17 @@ function openSettings() {
           'Мой район',
           h('p', { class: 'lead' }, loggedIn() ? db.sorting ? 'Ты вошёл как сортировщик всех районов.' : (db.home.length > 1 ? 'Ты вошёл в районы ' : 'Ты вошёл в район ') + homeNums() + '.' : 'Ты ещё не вошёл.'),
           h('div', { class: 'row' },
-            h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, loggedIn() ? 'Войти в другой район' : 'Войти'),
+            admin || !loggedIn() ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, loggedIn() ? 'Войти в другой район' : 'Войти') : null,
             loggedIn() ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); logOut(); } }, 'Выйти') : null,
           ),
-          h('p', { class: 'hint' }, 'Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает. Пачки в куче общие: после входа в другой район они остаются, меняется только то, какие из них твои.'),
+          h('p', { class: 'hint' }, admin ? 'Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает. Пачки в куче общие: после входа в другой район они остаются, меняется только то, какие из них твои.' : 'Район, номер района и настройки меняет администратор.'),
         )
       : null,
-    db.zones.length > 1 && loggedIn() ? numBlock(block) : null,
-    db.zones.length > 1 && loggedIn() && db.sorting
+    db.zones.length > 1 && loggedIn() && admin ? numBlock(block) : null,
+    db.zones.length > 1 && admin
       ? block(
           'Пин-коды',
-          h('p', { class: 'hint' }, 'Ты сортировщик и управляешь пинами всех районов. Новый пин действует на всех телефонах через минуту после того, как сохранишь файл на GitHub. Кто вошёл со старым пином, того приложение выпустит и попросит новый.'),
+          h('p', { class: 'hint' }, 'Ты администратор и управляешь пинами всех районов. Новый пин действует на всех телефонах через минуту после того, как сохранишь файл на GitHub. Кто вошёл со старым пином, того приложение выпустит и попросит новый.'),
           h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); openPins(); } }, 'Сменить пин-коды'),
         )
       : null,
@@ -3465,7 +3498,7 @@ function openSettings() {
         render();
       }),
       h('p', { class: 'hint' }, tallyText()),
-      h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await Promise.all([warmLocalOcr(), warmCodes()])).every(Boolean) ?'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон'),
+      fetchReading,
       offline,
     ),
     block(
@@ -3478,6 +3511,15 @@ function openSettings() {
       noted ? h('button', { class: 'btn danger', type: 'button', onclick: () => ask({ title: 'Стереть заметки', text: `Сотрутся заметки ко всем домам (${noted}). Вернуть их будет нельзя.`, yes: 'Стереть заметки', danger: true, then: () => { state.notes = {}; commit(); toast('Заметки стёрты'); } }) }, 'Стереть все заметки') : null,
     ),
   ];
+  // a courier sees only what he needs on the way; the look, the sound and the reading are the administrator's
+  if (!admin) {
+    const own = ['Вид', 'Звук', 'Чтение этикеток'];
+    for (let i = body.length - 1; i >= 0; i--) {
+      const t = body[i] && body[i].querySelector('.block-title');
+      if (t && own.includes(t.textContent)) body.splice(i, 1);
+    }
+    body.push(block('Чтение без интернета', fetchReading, offline));
+  }
   if (installEvent) {
     body.push(block('', h('button', { class: 'btn primary wide', type: 'button', onclick: async () => { const ev = installEvent; installEvent = null; closeSheet(); ev.prompt(); } }, 'Поставить на главный экран')));
   }
@@ -3503,6 +3545,13 @@ function openSettings() {
       } }, 'Проверить обновление'),
       build,
     ),
+    block(
+      'Администратор',
+      admin
+        ? h('button', { class: 'btn wide', type: 'button', onclick: () => { adminOut(); closeSheet(); openSettings(); } }, 'Выйти из режима администратора')
+        : h('button', { class: 'btn wide', type: 'button', onclick: () => openAdmin(() => openSettings(), () => openSettings()) }, 'Вход администратора'),
+      h('p', { class: 'hint' }, admin ? 'Ты администратор: тебе открыты районы, номера, пины и все настройки. Перед тем как отдать телефон курьеру, выйди из этого режима.' : 'Районы, номера, пины и настройки меняет администратор.'),
+    ),
   );
   body.push(
     block(
@@ -3521,7 +3570,7 @@ function setHome(ids) {
   const same = ids.length === db.home.length && ids.every((id) => db.home.includes(id));
   const first = !Array.isArray(state.settings.home);
   state.settings.home = ids;
-  const said = (db.zones.length > 2 && ids.length === db.zones.length ? 'Ты сортируешь все районы.' : (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + homeNums(ids) + '.') + (first ? ' Сменить можно в настройках.' : '');
+  const said = (db.zones.length > 2 && ids.length === db.zones.length ? 'Ты сортируешь все районы.' : (ids.length > 1 ? 'Твои районы: ' : 'Твой район: ') + homeNums(ids) + '.');
   if (same) {
     store.save(state);
     if (first) toast(said, 'good');
@@ -3567,10 +3616,76 @@ async function loadAccess() {
   return accessFile;
 }
 
+/** The administrator: entered with the login and password, may change everything. */
+const isAdmin = () => !!state.settings.admin;
+
+/**
+ * The way in for the administrator: a login and a password. `then` runs once he has entered;
+ * `back` once the window is shut without entering.
+ */
+function openAdmin(then, back = null) {
+  const login = h('input', { class: 'input', id: 'admin-login', type: 'text', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' });
+  const word = h('input', { class: 'input', id: 'admin-pass', type: 'password', autocomplete: 'current-password', enterkeyhint: 'go' });
+  const said = h('p', { class: 'hint', role: 'status' }, 'Только для администратора: он меняет районы, номера, пины и все настройки.');
+  const go = h('button', { class: 'btn primary wide', type: 'button' }, 'Войти как администратор');
+  let done = false;
+  const enter = async () => {
+    if (!login.value.trim() || !word.value) {
+      said.textContent = 'Впиши логин и пароль.';
+      said.classList.add('bad-text');
+      return;
+    }
+    go.disabled = true;
+    said.textContent = 'Проверяю';
+    said.classList.remove('bad-text');
+    const file = await loadAccess();
+    const ok = await adminOpens(file, login.value, word.value);
+    go.disabled = false;
+    if (!ok) {
+      said.textContent = file && file.admin ? 'Логин или пароль не подошёл.' : 'Нет связи с сайтом: войти администратором можно, когда появится интернет.';
+      said.classList.add('bad-text');
+      word.value = '';
+      word.focus();
+      signal('bad');
+      return;
+    }
+    state.settings.admin = file.admin;
+    store.save(state);
+    done = true;
+    closeSheet();
+    toast('Ты вошёл как администратор', 'good');
+    then();
+  };
+  go.onclick = enter;
+  word.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') enter();
+  });
+  openSheet({
+    title: 'Администратор',
+    body: [
+      h('div', { class: 'field' }, h('label', { for: 'admin-login' }, 'Логин'), login),
+      h('div', { class: 'field' }, h('label', { for: 'admin-pass' }, 'Пароль'), word),
+      said,
+      go,
+    ],
+    closed: () => {
+      if (!done && back) setTimeout(back, 250);
+    },
+  });
+}
+
+function adminOut() {
+  state.settings.admin = null;
+  store.save(state);
+  toast('Режим администратора выключен');
+}
+
 /** The pin was changed on the site since this phone entered: it is let out and asked for the new one. */
 async function checkAccess() {
   if (db.zones.length < 2) return;
   const file = await loadAccess();
+  // the administrator's password was changed on the site: this phone is no longer the administrator's
+  if (isAdmin() && file && file.admin !== state.settings.admin) adminOut();
   if (loggedIn() && pinChanged(file, state.settings.pass)) {
     state.settings.pass = null;
     store.save(state);
@@ -3617,7 +3732,7 @@ function askHome(reason = '') {
       said.textContent = 'Нажми свой район.';
       return;
     }
-    if (!PIN_RE.test(pin.value)) {
+    if (!isAdmin() && !PIN_RE.test(pin.value)) {
       said.textContent = 'Пин — от 4 до 8 цифр.';
       pin.focus();
       return;
@@ -3625,7 +3740,7 @@ function askHome(reason = '') {
     go.disabled = true;
     const file = await loadAccess();
     const keys = accessKeys(ids, sorter);
-    const ok = await pinOpens(file, keys, pin.value);
+    const ok = isAdmin() || (await pinOpens(file, keys, pin.value));
     go.disabled = false;
     if (!ok) {
       said.textContent = 'Пин не подошёл. Спроси пин у сортировщика.';
@@ -3650,14 +3765,21 @@ function askHome(reason = '') {
   if (sortBtn) btns.push(sortBtn);
   sync();
   $('district').textContent = homeText();
+  if (isAdmin()) said.textContent = reason || 'Ты администратор: выбери район, пин не нужен.';
+  const toAdmin = () => {
+    entering = true;
+    openAdmin(() => askHome(), () => askHome(reason));
+    entering = false;
+  };
   openSheet({
     title: 'Вход',
     body: [
       picks,
-      h('div', { class: 'field' }, h('label', { for: 'pin-input' }, 'Пин'), pin),
+      isAdmin() ? null : h('div', { class: 'field' }, h('label', { for: 'pin-input' }, 'Пин'), pin),
       said,
       go,
       all.length > 2 ? h('p', { class: 'hint' }, 'Сортировщику приложение крупно пишет, в чью кучу пачка: ' + pileIds().map((z) => `${db.markOf(z)} — ${db.nameOf(z)}`).join(', ') + '. Пин выдаёт сортировщик.') : null,
+      isAdmin() ? null : h('button', { class: 'btn light wide', type: 'button', onclick: toAdmin }, 'Вход администратора'),
     ],
     // without entering the app is not used: the window comes back
     closed: () => {
@@ -3705,7 +3827,7 @@ function openPins() {
   const keys = [...db.zones.map((z) => z.id), ALL];
   const rows = keys.map((k) => {
     const input = h('input', { id: 'pin-' + k, type: 'text', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', maxlength: '8', placeholder: 'не менять' });
-    const name = k === ALL ? 'Сортировщик (ты)' : zoneLabel(k);
+    const name = k === ALL ? 'Сортировщик всех районов' : zoneLabel(k);
     return { k, input, row: h('div', { class: 'field pin-row' }, h('label', { for: 'pin-' + k }, name), input) };
   });
   const said = h('p', { class: 'hint', role: 'status' }, `Впиши новый пин (4–8 цифр) только там, где его меняешь. Сначала у всех ${FIRST_PIN}.`);
@@ -3882,9 +4004,12 @@ function bind() {
   }
   // a page may sound only after a touch, and a phone silences it again while the app sleeps
   document.addEventListener('pointerdown', wakeSound, { passive: true });
+  document.addEventListener('pointerdown', () => (liveSeen = Date.now()), { passive: true });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopCamera();
-    else if (tab === 'scan') startCamera();
+    if (document.hidden) {
+      stopCamera();
+      if (map) map.stopLocate(); // the dot is not watched while nobody looks (leading has a watch of its own)
+    } else if (tab === 'scan') startCamera();
     if (!document.hidden && nav) navWakeOn(); // the lock of the screen is let go while the app is hidden
     if (!document.hidden) {
       retryAway();

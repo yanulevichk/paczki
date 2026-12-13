@@ -31,6 +31,25 @@ export async function pinOpens(file, keys, pin) {
   return true;
 }
 
+/**
+ * The administrator enters with a login and a password, and may do everything: every setting, any district
+ * without its pin. Only a slow fingerprint of "login:password" lies in access.json (PBKDF2, many rounds),
+ * so that it is not guessed in a moment; still, a password of letters and digits holds far better than digits alone.
+ */
+export const ADMIN_ROUNDS = 150000;
+export async function adminHash(login, password) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(`${String(login).trim().toLowerCase()}:${password}`), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('paczki:admin'), iterations: ADMIN_ROUNDS }, key, 256);
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Do this login and password open the administrator? */
+export async function adminOpens(file, login, password) {
+  if (!file || !file.admin || !login || !password) return false;
+  return (await adminHash(login, password)) === file.admin;
+}
+
 /** The fingerprints the phone entered with: { key: hash } for the keys of its districts. */
 export async function entered(file, keys) {
   const out = {};
@@ -48,8 +67,8 @@ export function pinChanged(file, held) {
 export async function withPins(file, keys, changes) {
   const pins = {};
   for (const k of keys) pins[k] = changes[k] ? await pinHash(k, changes[k]) : (file && file.pins && file.pins[k]) || (await pinHash(k, FIRST_PIN));
-  return { v: 1, pins };
+  return file && file.admin ? { v: 1, admin: file.admin, pins } : { v: 1, pins };
 }
 
 /** The text of access.json, one district a line, as it is saved on GitHub. */
-export const fileText = (file) => '{\n  "v": 1,\n  "pins": {\n' + Object.entries(file.pins).map(([k, v]) => `    ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(',\n') + '\n  }\n}\n';
+export const fileText = (file) => '{\n  "v": 1,\n' + (file.admin ? `  "admin": ${JSON.stringify(file.admin)},\n` : '') + '  "pins": {\n' + Object.entries(file.pins).map(([k, v]) => `    ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(',\n') + '\n  }\n}\n';
