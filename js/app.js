@@ -21,7 +21,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 24;
+const VERSION = 25;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -402,6 +402,19 @@ const TAGS = [
   ['sign', 'Под подпись'],
 ];
 const TAG_NAME = new Map(TAGS);
+/**
+ * The parcels still to hand over at a stop, one line each: its number and flat, then entrance, floor and code.
+ * A line of a flat opens the flat, to put its entrance and floor right.
+ */
+function parcelLines(s, after) {
+  const ours = s.num && (!s.far || s.zone);
+  return h('div', { class: 'plines' }, s.parcels.filter((p) => p.st !== 'done').map((p) => {
+    const info = ours ? flatInfo(s, p.apt) : '';
+    const kids = [h('b', null, `№${p.no}` + (p.apt ? ` · кв. ${p.apt}` : '')), info ? h('span', null, info) : ours && p.apt ? h('span', { class: 'muted' }, 'подъезд и этаж не записаны') : null];
+    return ours && p.apt ? h('button', { class: 'pline', type: 'button', 'aria-label': `Пачка ${p.no}, квартира ${p.apt}: ${info || 'подъезд и этаж не записаны'}. Изменить`, onclick: () => openFlat(s, p.apt, after) }, ...kids, icon('pen', 16)) : h('div', { class: 'pline' }, ...kids);
+  }));
+}
+
 /** "тяжёлая, большая, звонить после 12": the marks and the comment of a parcel in words, '' when there are none. */
 const tagText = (p) => [...(p.tags || []).map((t) => (TAG_NAME.get(t) || '').toLowerCase()).filter(Boolean), (p.memo || '').trim()].filter(Boolean).join(', ');
 /** The marks of a parcel as small chips; null when it has none. */
@@ -852,7 +865,7 @@ function render() {
   $('count').textContent = own;
   $('count-word').textContent = db.sorting ? 'в куче' : plural(own, ['моя', 'моих', 'моих']);
   $('count-far').hidden = !alien;
-  $('count-far').textContent = alien ? `+${alien} не мои` : '';
+  $('count-far').textContent = alien ? `+${alien}` : '';
   $('heap-btn').setAttribute('aria-label', db.sorting ? `Пачек в куче: ${own}. Открыть карту` : `Моих пачек: ${own}` + (alien ? `, не моих: ${alien}` : '') + '. Открыть карту');
   // the badge counts the addresses still ahead; with none left it goes away
   $('tab-run-n').textContent = String(runStops().filter((s) => !s.done).length || '');
@@ -1914,6 +1927,8 @@ function renderFinder() {
   const claude = aiOn() && !aiResting();
   chip.textContent = claude ? (state.settings.engine === 'ai' ? 'Код, потом Claude' : 'Код, телефон, Claude') : aiResting() ? 'Код и телефон, Claude молчит' : 'Код и телефон';
   chip.className = 'chip' + (claude ? '' : ' off');
+  // who reads the labels is the administrator's business: the courier is not shown it
+  chip.hidden = !isAdmin();
 }
 
 function renderScan() {
@@ -1933,11 +1948,11 @@ function renderSum() {
   sum.hidden = db.sorting || (!own && !alien);
   if (sum.hidden) return;
   fill(sum,
-    h('p', { class: 'scan-count' }, h('b', null, `Моих ${own}`), alien ? h('span', { class: 'bad-text' }, ` · не мои ${alien}`) : null),
-    h('div', { class: 'row' },
-      alien ? h('button', { class: 'btn danger', type: 'button', onclick: dropAliens }, `Убрать не мои (${alien})`) : null,
-      !state.run && own ? h('button', { class: 'btn go', type: 'button', onclick: takeAll }, icon('route', 20), 'Всё, считать маршрут') : null,
+    h('div', { class: 'scan-count' },
+      own ? h('span', null, h('b', null, String(own)), ' ' + plural(own, ['моя пачка', 'моих пачки', 'моих пачек']) + (state.run ? ' вне рейса' : '')) : h('span', null, 'Своих в куче нет'),
+      alien ? h('button', { class: 'pill-bad', type: 'button', onclick: dropAliens }, icon('close', 16), `Убрать не мои: ${alien}`) : null,
     ),
+    !state.run && own ? h('button', { class: 'btn wide light', type: 'button', onclick: takeAll }, icon('route', 20), 'Всё, считать маршрут') : null,
   );
 }
 
@@ -1978,8 +1993,8 @@ function takeAll() {
 function renderFeed() {
   const feed = $('feed');
   feed.dataset.empty = state.settings.shoot !== false
-    ? (db.sorting ? 'Наведи камеру на этикетку, чтобы она заняла полэкрана: сниму сам и крупно напишу номер кучи. ' : 'Наведи камеру на этикетку, чтобы она заняла полэкрана: сниму сам и скажу, твоя пачка или нет. ') + 'Быстрее всего по квадратному коду; если он заклеен, прочитаю адрес по тексту, когда кадр замрёт. Не поймал: нажми кнопку.'
-    : 'Наведи камеру на этикетку так, чтобы адрес и квадратный код попали в кадр, и нажми кнопку.';
+    ? (db.sorting ? 'Наведи камеру на этикетку: сниму сам и крупно напишу номер кучи.' : 'Наведи камеру на этикетку: сниму сам и скажу, твоя пачка или нет.') + ' Не ловит — нажми кнопку.'
+    : 'Наведи камеру на этикетку и нажми кнопку.';
   fill(feed, ...jobs.slice(0, 14).map(jobRow));
 }
 
@@ -2468,6 +2483,8 @@ async function loadPlan() {
   } catch {
     return;
   }
+  // the entrances and floors of the flats come with the drawing: the lists say them once it is here
+  if (tab !== 'map') render();
   await labelFonts();
   paintMap();
   syncBase();
@@ -2660,7 +2677,7 @@ function renderPanel() {
       doorTags(found, here.map((p) => p.apt)),
       noteChip(found, again),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: addAtFound }, icon('plus', 20), 'Пачка сюда'), navLink(here.length ? { ...found, parcels: here } : found, 'Вести')),
-      noteOf(found) ? null : h('button', { class: 'link', type: 'button', onclick: () => openNote(found, again) }, 'Добавить заметку: код, подъезд, этаж'),
+      noteOf(found) ? null : h('button', { class: 'link', type: 'button', onclick: () => openNote(found, again) }, 'Заметка к дому'),
     );
     return;
   }
@@ -2724,7 +2741,10 @@ function renderPanel() {
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') input.blur();
   });
-  fill(panel, 
+  const mine = db.sorting ? 0 : ownPool().length;
+  fill(panel,
+    // the courier usually takes all of his own at once; a part of the heap is the second way
+    mine ? h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 20), `Взять все мои: ${mine}`) : null,
     h(
       'div',
       { class: 'take' },
@@ -2738,9 +2758,8 @@ function renderPanel() {
       ),
       word,
     ),
-    h('button', { class: 'btn primary wide', type: 'button', onclick: () => startPick() }, 'Подобрать ближайшие'),
-    !db.sorting && ownPool().length ? h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 20), `Взять все мои (${ownPool().length}) и считать маршрут`) : null,
-    h('p', { class: 'hint' }, `В куче ${packs(pool.length)} на ${onAddrs(groupStops(pool).length)}. Нажми на пачку, чтобы собрать рейс вокруг неё, или на дом, чтобы увидеть его адрес.`),
+    h('button', { class: 'btn wide ' + (mine ? 'light' : 'primary'), type: 'button', onclick: () => startPick() }, 'Подобрать ближайшие'),
+    h('p', { class: 'hint' }, `В куче ${packs(pool.length)} на ${onAddrs(groupStops(pool).length)}. Нажми на пачку или дом, чтобы увидеть адрес.`),
   );
 }
 
@@ -2862,7 +2881,7 @@ function openStop(key) {
         h(
           'div',
           { class: 'parcel' },
-          h('span', { class: 'parcel-text' }, `Пачка ${p.no}` + (p.apt ? `, кв. ${p.apt}` : '') + doorText(p) + (p.st === 'done' ? ', отдана' : ''), tagChips(p)),
+          h('span', { class: 'parcel-text' }, `Пачка ${p.no}` + (p.apt ? `, кв. ${p.apt}` : '') + (p.st === 'done' ? ', отдана' : ''), tagChips(p)),
           h('span', { class: 'job-acts' },
             h('button', { class: 'job-act tagged' + (tagText(p) ? ' on' : ''), type: 'button', 'aria-label': `Метки пачки ${p.no}`, onclick: () => openTags(p, () => openStop(key)) }, icon('tag', 18)),
             // the address of a parcel that stands only about where its house is can be set right here as well
@@ -2880,7 +2899,7 @@ function openStop(key) {
     for (const apt of apts.length > 1 ? apts.filter(Boolean) : apts) body.push(flatChip(stop, apt, () => openStop(key)));
   }
   // a note belongs to a house, so a point without a house number cannot carry one
-  if (stop.num) body.push(noteChip(stop, () => openStop(key)) || h('button', { class: 'link', type: 'button', onclick: () => openNote(stop, () => openStop(key)) }, 'Добавить заметку: код, подъезд, этаж'));
+  if (stop.num) body.push(noteChip(stop, () => openStop(key)) || h('button', { class: 'link', type: 'button', onclick: () => openNote(stop, () => openStop(key)) }, 'Заметка к дому'));
   if (inRun) {
     body.push(h('div', { class: 'row' }, inRun.done ? navLink(stop) : leadBtn(stop), inRun.done ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); deliver(key, false); } }, 'Вернуть в рейс') : h('button', { class: 'btn primary', type: 'button', onclick: () => { closeSheet(); deliver(key, true); } }, 'Отдал')));
   } else if (!state.run) {
@@ -3456,7 +3475,8 @@ function navPanel(panel) {
   fill(
     panel,
     h('div', { class: 'nav-head' }, h('span', { class: 'nav-no' }, String(stop.no)), h('div', { class: 'nav-addr' }, h('b', null, place(stop)), h('small', { id: 'nav-left' }, nav.route ? '' : 'Считаю дорогу'))),
-    h('p', { class: 'hint' }, parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (left > 1 ? ` · после него ещё ${addrs(left - 1)}` : ' · последний адрес')),
+    parcelLines(stop, () => renderPanel()),
+    h('p', { class: 'hint' }, left > 1 ? `После него ещё ${addrs(left - 1)}` : 'Последний адрес рейса'),
     stopTags(stop),
     stop.num ? noteChip(stop, () => renderPanel()) : null,
     target(stop).mine ? h('p', { class: 'hint' }, 'Веду к входу, который отметили курьеры.') : null,
@@ -3468,7 +3488,7 @@ function navPanel(panel) {
       h('button', { class: 'link', type: 'button', 'aria-pressed': String(voice), onclick: () => { state.settings.voice = !voice; store.save(state); if (!voice) speak('Голос включён'); else speechSynthesis.cancel(); renderPanel(); } }, icon(voice ? 'sound' : 'mute', 18), voice ? 'Голос включён' : 'Голос выключен'),
       h('a', { class: 'link', href: navHref(stop), target: '_blank', rel: 'noopener' }, 'Google Maps'),
     ),
-    h('button', { class: 'btn wide', type: 'button', onclick: () => openFail(stop.key) }, icon('cross', 20), 'Не отдал / соседу / в пачкомат'),
+    h('button', { class: 'btn wide quiet', type: 'button', onclick: () => openFail(stop.key) }, 'Не отдал / соседу'),
   );
   updateNav();
 }
@@ -3578,14 +3598,13 @@ function loadList(todo) {
       const part = partOf(i);
       if (part !== was && part >= 0) items.push(h('li', { class: 'load-part' }, parts[part]));
       was = part;
-      const when = i === 0 ? 'отдаёшь последней' : i === n - 1 ? 'отдаёшь первой' : '';
+      const when = n < 2 ? '' : i === 0 ? 'отдаёшь последней' : i === n - 1 ? 'отдаёшь первой' : '';
       items.push(
         h('li', { class: 'load-row' },
           h('span', { class: 'load-no' }, String(i + 1)),
           h('span', { class: 'load-text' },
-            h('b', null, `Пачка №${p.no}`),
-            h('span', null, place(s) + (p.apt ? `, кв. ${p.apt}` : '')),
-            h('small', null, `адрес ${s.no} из ${total}` + (when ? ' · ' + when : '')),
+            h('b', null, place(s) + (p.apt ? `, кв. ${p.apt}` : '')),
+            h('small', null, `пачка №${p.no} · адрес ${s.no} из ${total}`, when ? h('em', null, ' · ' + when) : null),
           ),
         ),
       );
@@ -3649,11 +3668,10 @@ function renderRun() {
   const left = todo.reduce((n, s) => n + s.parcels.filter((p) => p.st !== 'done').length, 0);
   const way = state.run.meters ? ` Путь ${far(state.run.meters)}${state.run.road ? ' с учётом дорог' : ' по прямой'}.` : '';
   const again = () => renderRun();
-  const meta = (s) => packs(s.count) + ': ' + s.parcels.map((p) => `№${p.no}` + (p.apt ? ` кв. ${p.apt}` : '') + doorText(p)).join('; ') + (roughText(s) ? '. ' + roughText(s).replace(/^./, (c) => c.toUpperCase()) : '');
+  const meta = (s) => s.parcels.map((p) => `№${p.no}` + (p.apt ? ` · кв. ${p.apt}` : '')).join(', ') + (roughText(s) ? ' · ' + roughText(s) : '');
   // a stop that is not of the district says so in the same red as on the map
   const alien = (s) => (s.far ? h('span', { class: 'stop-far' }, icon('away', 16), (s.zone ? `Не твой: район ${s.zone}` : 'Не из твоего района') + (s.pc && s.num ? ', ' + pcText(s.pc) : '')) : null);
-  const flats = (s) => s.parcels.map((p) => p.apt);
-  const addNote = (s) => h('button', { class: 'link', type: 'button', onclick: () => openNote(s, again) }, 'Добавить заметку: код, подъезд, этаж');
+  const addNote = (s) => h('button', { class: 'link', type: 'button', onclick: () => openNote(s, again) }, 'Заметка к дому');
   // a stop that stands only about where its house is: the address can be set right from here
   const setRight = (s) => {
     const p = s.done ? null : s.parcels.find((x) => x.rough && x.st !== 'done');
@@ -3665,12 +3683,12 @@ function renderRun() {
     h(
       'section',
       { class: 'next', 'aria-label': 'Следующая остановка' },
-      h('div', { class: 'next-top' }, h('div', { class: 'next-no' }, String(s.no)), h('div', null, h('div', { class: 'next-addr' }, place(s)), h('div', { class: 'next-meta' }, meta(s)), alien(s))),
-      doorTags(s, flats(s)),
-      s.num ? noteChip(s, again) : null,
+      h('div', { class: 'next-top' }, h('div', { class: 'next-no' }, String(s.no)), h('div', null, h('div', { class: 'next-addr' }, place(s)), h('div', { class: 'next-meta' }, packs(s.parcels.filter((p) => p.st !== 'done').length) + (roughText(s) ? ' · ' + roughText(s) : '')), alien(s))),
+      parcelLines(s, again),
       stopTags(s),
+      s.num ? noteChip(s, again) : null,
       h('div', { class: 'row' }, leadBtn(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
-      h('button', { class: 'btn wide', type: 'button', onclick: () => openFail(s.key) }, icon('cross', 20), 'Не отдал / соседу / в пачкомат'),
+      h('button', { class: 'btn wide quiet', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал / соседу'),
       setRight(s),
       s.num && !noteOf(s) ? addNote(s) : null,
     );
@@ -3693,13 +3711,13 @@ function renderRun() {
       ),
     ];
     if (open) {
-      main.push(doorTags(s, flats(s)));
+      if (!s.done) main.push(parcelLines(s, again));
       main.push(setRight(s));
       if (s.num) main.push(noteChip(s, again) || addNote(s));
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
       else {
         main.push(h('div', { class: 'stop-act' }, leadBtn(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')));
-        main.push(h('button', { class: 'btn wide', type: 'button', onclick: () => openFail(s.key) }, icon('cross', 20), 'Не отдал / соседу / в пачкомат'));
+        main.push(h('button', { class: 'btn wide quiet', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал / соседу'));
         // the courier's own order: this stop goes where he wants it, the stops after it are worked out again
         main.push(h('div', { class: 'stop-move', role: 'group', 'aria-label': 'Порядок' },
           h('button', { class: 'tool', type: 'button', disabled: at === 0, onclick: () => moveStop(s.key, 0) }, icon('first', 18), 'Следующим'),
@@ -3722,7 +3740,7 @@ function renderRun() {
     fill(box,
       h('div', { class: 'run-head' },
         h('div', { class: 'run-top' }, h('h1', null, 'Погрузка'), h('span', { class: 'run-count' }, `${packs(left)}, ${addrs(todo.length)}`)),
-        h('p', { class: 'lead' }, 'Клади в бус по списку сверху вниз. Пачка №1 списка ложится первой, в самую глубину к кабине: её отдаёшь последней. Последняя в списке ложится у задней двери: её отдаёшь первой.'),
+        h('p', { class: 'lead' }, 'Клади по списку сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'),
         routingHint(todo),
         go,
         h('button', { class: 'link', type: 'button', onclick: () => { state.run.load = false; commit(); } }, 'Показать рейс по адресам'),
@@ -3744,12 +3762,12 @@ function renderRun() {
     ),
     // the next stop first, where the eye lands: the rest of the tools come after it
     todo.length ? hero(todo[0]) : null,
-    todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); }), tool('box', 'Погрузка', () => openSheet({ title: 'Погрузка', body: [h('p', { class: 'hint' }, 'Сверху вниз: №1 в глубину к кабине, последняя у задней двери.'), loadList(todo)] }))) : null,
+    todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); }), tool('box', 'Погрузка', () => openSheet({ title: 'Погрузка', body: [h('p', { class: 'hint' }, 'Сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'), loadList(todo)] }))) : null,
     fixed && todo.length > 1
       ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
       : null,
     todo.length > 1 ? h('ol', { class: 'stops' }, todo.slice(1).map(item)) : null,
-    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Свой порядок: открой адрес и нажми «Следующим». Следующие свои ставь кнопкой «За моими». Остальные адреса приложение посчитает после них.') : null,
+    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: открой адрес и нажми «Следующим».') : null,
     done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
     done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
     h('div', { class: 'run-foot' },
@@ -3919,11 +3937,6 @@ function openSettings() {
   const fetchReading = h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await Promise.all([warmLocalOcr(), warmCodes()])).every(Boolean) ?'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон');
   const admin = isAdmin();
   const body = [
-    block(
-      'Новый день или новый заход',
-      h('button', { class: 'btn danger wide', type: 'button', onclick: askFresh }, state.parcels.length ? `Начать заново (сейчас пачек: ${state.parcels.length})` : 'Начать заново'),
-      h('p', { class: 'hint' }, 'Стирает все пачки и рейс, счёт пачек идёт снова с 1. Годится и утром, и посреди дня. Район, настройки и заметки к домам остаются.'),
-    ),
     db.zones.length > 1
       ? block(
           'Мой район',
@@ -3932,9 +3945,14 @@ function openSettings() {
             admin || !loggedIn() ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, loggedIn() ? 'Войти в другой район' : 'Войти') : null,
             loggedIn() ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); logOut(); } }, 'Выйти') : null,
           ),
-          h('p', { class: 'hint' }, admin ? 'Район пачки приложение определяет по адресу и границам на карте, номер трассы с этикетки оно не читает. Пачки в куче общие: после входа в другой район они остаются, меняется только то, какие из них твои.' : 'Район, номер района и настройки меняет администратор.'),
+          admin ? h('p', { class: 'hint' }, 'Район пачки определяется по адресу и границам на карте. Пачки в куче общие: после входа в другой район меняется только то, какие из них твои.') : null,
         )
       : null,
+    block(
+      'Новый день',
+      h('button', { class: 'btn danger wide', type: 'button', onclick: askFresh }, 'Начать заново'),
+      h('p', { class: 'hint' }, (state.parcels.length ? `Сейчас пачек: ${state.parcels.length}. ` : '') + 'Стирает пачки и рейс, счёт снова с 1. Район, заметки и подъезды остаются.'),
+    ),
     db.zones.length > 1 && loggedIn() && admin ? numBlock(block) : null,
     db.zones.length > 1 && admin
       ? block(
@@ -3994,21 +4012,21 @@ function openSettings() {
       'Подъезды и этажи',
       h('p', { class: 'hint' }, flatsCount()),
       toggle('Спрашивать подъезд и этаж после «Отдал»', state.settings.askFlat !== false, (on) => { state.settings.askFlat = on; store.save(state); }),
-      h('p', { class: 'hint' }, 'Один раз на квартиру: подъезд и этаж в два нажатия, код по желанию. Потом это видно у пачки сразу, и ведение идёт прямо к нужному входу.'),
+      h('p', { class: 'hint' }, 'После «Отдал» приложение один раз спросит подъезд и этаж квартиры и потом покажет их у пачки.'),
       admin
         ? h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); openFlatsFile(); } }, 'Собрать общую базу для всех')
         : h('button', { class: 'btn wide', type: 'button', onclick: sendFlats }, 'Отправить мои записи администратору'),
-      h('p', { class: 'hint' }, admin ? 'Курьеры присылают свои записи сообщением. Ты собираешь их в один файл на GitHub, и через минуту все телефоны видят подъезды и этажи друг друга. Коды домофонов в общий файл не попадают.' : 'Администратор соберёт записи всех курьеров в общую базу. Коды домофонов не отправляются, они остаются в этом телефоне.'),
+      h('p', { class: 'hint' }, admin ? 'Курьеры присылают свои записи сообщением. Ты собираешь их в один файл на GitHub, и через минуту все телефоны видят подъезды и этажи друг друга. Коды домофонов в общий файл не попадают.' : 'Коды домофонов не отправляются: они остаются в этом телефоне.'),
     ),
     block(
       'Заметки к домам',
-      h('p', { class: 'hint' }, noted ? `Заметок: ${noted}. Они хранятся только в этом телефоне и остаются, когда пачки и рейс стёрты.` : 'Нажми на дом на карте или открой остановку и запиши код домофона, подъезд, этаж. Заметка покажется сама, когда на этот адрес придёт следующая пачка.'),
+      h('p', { class: 'hint' }, noted ? `Заметок: ${noted}. Хранятся только в этом телефоне.` : 'Заметка к дому покажется сама, когда сюда придёт следующая пачка.'),
       noted ? h('button', { class: 'btn danger', type: 'button', onclick: () => ask({ title: 'Стереть заметки', text: `Сотрутся заметки ко всем домам (${noted}). Вернуть их будет нельзя.`, yes: 'Стереть заметки', danger: true, then: () => { state.notes = {}; commit(); toast('Заметки стёрты'); } }) }, 'Стереть все заметки') : null,
     ),
   ];
   // a courier sees only what he needs on the way; the look, the sound and the reading are the administrator's
   if (!admin) {
-    const own = ['Вид', 'Звук', 'Чтение этикеток'];
+    const own = ['Вид', 'Звук', 'Чтение этикеток', 'Маршрут'];
     for (let i = body.length - 1; i >= 0; i--) {
       const t = body[i] && body[i].querySelector('.block-title');
       if (t && own.includes(t.textContent)) body.splice(i, 1);
@@ -4018,7 +4036,7 @@ function openSettings() {
   if (installEvent) {
     body.push(block('', h('button', { class: 'btn primary wide', type: 'button', onclick: async () => { const ev = installEvent; installEvent = null; closeSheet(); ev.prompt(); } }, 'Поставить на главный экран')));
   }
-  const build = h('p', { class: 'hint', role: 'status' }, `Версия ${VERSION}. Новая версия ставится сама, когда сворачиваешь приложение или возвращаешься в него.`);
+  const build = h('p', { class: 'hint', role: 'status' }, `Версия ${VERSION}. Обновляется сама.`);
   body.push(
     block(
       'Приложение',
@@ -4273,7 +4291,7 @@ function askHome(reason = '') {
       isAdmin() ? null : h('div', { class: 'field' }, h('label', { for: 'pin-input' }, 'Пин'), pin),
       said,
       go,
-      all.length > 2 ? h('p', { class: 'hint' }, 'Сортировщику приложение крупно пишет, в чью кучу пачка: ' + pileIds().map((z) => `${db.markOf(z)} — ${db.nameOf(z)}`).join(', ') + '. Пин выдаёт сортировщик.') : null,
+      all.length > 2 ? h('p', { class: 'hint' }, 'Пин выдаёт сортировщик.') : null,
       isAdmin() ? null : h('button', { class: 'btn light wide', type: 'button', onclick: toAdmin }, 'Вход администратора'),
     ],
     // without entering the app is not used: the window comes back

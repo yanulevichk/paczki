@@ -705,3 +705,34 @@ body { font: 500 17px/1.32 var(--font); letter-spacing: -0.005em; font-feature-s
 .load-text { display: grid; gap: 2px; min-width: 0; }
 .load-text b { font-size: 18px; }
 .load-text small { color: var(--ink-3); }
+/* ---------- build 25: one pass over every screen ---------- */
+/* the header keeps the district readable: the count of others is a small red "+N" */
+.heap small { padding: 1px 6px; border-radius: 999px; background: var(--bad-soft); color: var(--bad); font-weight: 700; font-size: 13px; }
+.brand-text span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; display: block; }
+/* a district chosen at the way in: the one warm colour, as everything that is chosen */
+.who-btn[aria-pressed='true'] { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+/* under the scan: the count on the left, dropping the others on the right */
+.scan-count { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; font-size: 16px; color: var(--ink-2); }
+.scan-count b { color: var(--ink); font-size: 22px; font-weight: 700; margin-right: 2px; }
+.pill-bad { display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 9px; border: 0; border-radius: 999px; background: var(--bad-soft); color: var(--bad); font: 600 15px/1 var(--font); white-space: nowrap; }
+.btn.light .ico, .btn.quiet .ico { color: var(--accent); }
+/* "Не отдал": there to find, never louder than "Отдал" */
+.btn.quiet { min-height: 46px !important; background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1.5px var(--line); font-size: 16px; }
+/* the parcels of a stop, one line each */
+.plines { display: grid; gap: 6px; }
+.pline { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-items: center; width: 100%; padding: 10px 12px; border: 0; border-radius: var(--r-m); background: var(--surface-2); color: var(--ink); text-align: left; font: inherit; }
+.pline b { grid-column: 1; font-weight: 700; font-size: 17px; }
+.pline span { grid-column: 1; color: var(--ink-2); font-size: 15px; }
+.pline .muted { color: var(--ink-3); }
+.pline .ico { grid-column: 2; grid-row: 1 / span 2; color: var(--ink-3); }
+/* the run's tools: four in a row, the icon over the word */
+.run-tools { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.run-tools .tool { flex-direction: column; height: 62px; gap: 4px; font-size: 13px; }
+.run-tools .tool .ico { color: var(--accent); }
+/* the loading: the address is what the eye looks for, the parcel number under it */
+.load-text b { font-weight: 600; font-size: 17px; line-height: 1.2; }
+.load-text small { font-size: 14px; }
+.load-text em { font-style: normal; color: var(--accent-deep); font-weight: 600; }
+.load-part { padding: 14px 0 6px; color: var(--ink-3); font-weight: 600; font-size: 13px; letter-spacing: 0.02em; }
+/* a narrow phone: the badge gives up its picture, the district keeps its name */
+@media (max-width: 400px) { .heap i { display: none; } .heap { padding: 0 11px; gap: 5px; } .brand-text span { max-width: 52vw; } }
