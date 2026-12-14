@@ -21,7 +21,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 26;
+const VERSION = 27;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -61,7 +61,7 @@ function applyTheme() {
   const name = want === 'light' || want === 'dark' ? want : darkQuery && darkQuery.matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = name;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = name === 'dark' ? '#0e0f11' : '#f2f3f5';
+  if (meta) meta.content = name === 'dark' ? '#000000' : '#f2f3f5';
   store.saveTheme(want);
   paintMap();
 }
@@ -2463,7 +2463,7 @@ function syncBase() {
 function paintMap() {
   if (!map) return;
   const dark = document.documentElement.dataset.theme === 'dark';
-  wash.setStyle({ fillColor: dark ? '#0e0f11' : '#f2f3f5' });
+  wash.setStyle({ fillColor: dark ? '#000000' : '#f2f3f5' });
   outline.setStyle({ color: dark ? '#ff8a33' : '#ff6a00' });
   neighbours.setStyle({ color: dark ? '#9aa4b2' : '#5b6675' });
   if (plan) {
@@ -2856,6 +2856,19 @@ function navLink(stop, text = 'Вести') {
 /** A stop of the run: the app's own map leads there, and on from it after "Отдал". */
 function leadBtn(stop, text = 'Вести') {
   return h('button', { class: 'btn go', type: 'button', onclick: () => { closeSheet(); startNav(stop.key); } }, icon('nav', 20), text);
+}
+
+/**
+ * The keys of a stop, one row: "Не отдал" small and red on the left, "Отдал" large in the middle,
+ * on the right leading there (or, while leading, stopping it). The thumb finds "Отдал" without looking.
+ */
+function handRow(stop, { done = 'Отдал', leading = false } = {}) {
+  const small = (cls, ico, word, onclick) => h('button', { class: 'btn rb ' + cls, type: 'button', onclick }, icon(ico, 22), h('span', null, word));
+  return h('div', { class: 'acts' },
+    small('rb-bad', 'cross', 'Не отдал', () => openFail(stop.key)),
+    h('button', { class: 'btn go acts-main', type: 'button', onclick: () => deliver(stop.key, true) }, icon('check', 22), done),
+    leading ? small('', 'stop', 'Стоп', stopNav) : small('', 'nav', 'Вести', () => { closeSheet(); startNav(stop.key); }),
+  );
 }
 
 /** The sheet of one point on the map: what lies there and what can be done with it. */
@@ -3482,15 +3495,11 @@ function navPanel(panel) {
     stopTags(stop),
     stop.num ? noteChip(stop, () => renderPanel()) : null,
     target(stop).mine ? h('p', { class: 'hint' }, 'Веду к входу, который отметили курьеры.') : null,
-    h('div', { class: 'row nav-row' },
-      h('button', { class: 'btn go nav-done', type: 'button', onclick: () => deliver(stop.key, true) }, icon('check', 22), left > 1 ? 'Отдал, дальше' : 'Отдал'),
-      h('button', { class: 'btn', type: 'button', onclick: stopNav }, 'Стоп'),
-    ),
+    handRow(stop, { done: left > 1 ? 'Отдал, дальше' : 'Отдал', leading: true }),
     h('div', { class: 'nav-foot' },
       h('button', { class: 'link', type: 'button', 'aria-pressed': String(voice), onclick: () => { state.settings.voice = !voice; store.save(state); if (!voice) speak('Голос включён'); else speechSynthesis.cancel(); renderPanel(); } }, icon(voice ? 'sound' : 'mute', 18), voice ? 'Голос включён' : 'Голос выключен'),
       h('a', { class: 'link', href: navHref(stop), target: '_blank', rel: 'noopener' }, 'Google Maps'),
     ),
-    h('button', { class: 'btn wide quiet', type: 'button', onclick: () => openFail(stop.key) }, 'Не отдал / соседу'),
   );
   updateNav();
 }
@@ -3689,8 +3698,7 @@ function renderRun() {
       parcelLines(s, again),
       stopTags(s),
       s.num ? noteChip(s, again) : null,
-      h('div', { class: 'row' }, leadBtn(s), h('button', { class: 'btn light', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')),
-      h('button', { class: 'btn wide quiet', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал / соседу'),
+      handRow(s),
       setRight(s),
       s.num && !noteOf(s) ? addNote(s) : null,
     );
@@ -3718,8 +3726,7 @@ function renderRun() {
       if (s.num) main.push(noteChip(s, again) || addNote(s));
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
       else {
-        main.push(h('div', { class: 'stop-act' }, leadBtn(s), h('button', { class: 'btn primary', type: 'button', onclick: () => deliver(s.key, true) }, icon('check', 20), 'Отдал')));
-        main.push(h('button', { class: 'btn wide quiet', type: 'button', onclick: () => openFail(s.key) }, 'Не отдал / соседу'));
+        main.push(handRow(s));
         // the courier's own order: this stop goes where he wants it, the stops after it are worked out again
         main.push(h('div', { class: 'stop-move', role: 'group', 'aria-label': 'Порядок' },
           h('button', { class: 'tool', type: 'button', disabled: at === 0, onclick: () => moveStop(s.key, 0) }, icon('first', 18), 'Следующим'),
