@@ -1,6 +1,7 @@
-Copyright 2020 The Golos Project Authors (https://github.com/googlefonts/golos-text)
+Copyright 2021 The Onest Project Authors (https://github.com/simpals/onest)
+Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
 
-The files in this folder are subsets of Golos Text (variable, weights 400-900) in WOFF2 format.
+The files in this folder are subsets of Onest (variable, weights 400-800) and Oswald (variable, weights 500-700) in WOFF2 format.
 
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------

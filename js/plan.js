@@ -3,7 +3,7 @@
 // for the whole district, so a label that crosses the border of two tiles comes out the same in both.
 import { inPolygon } from './geo.js';
 
-const FONT = '"Sofia Sans Condensed", "Roboto Condensed", "Arial Narrow", Arial, sans-serif';
+const FONT = '"Onest", "Roboto", Arial, sans-serif';
 
 export const PALETTES = {
   light: {
@@ -35,30 +35,30 @@ export const PALETTES = {
     barrier: '#d8342b',
   },
   dark: {
-    ground: '#12161d',
-    green: ['#16251c', '#182b1f', '#1f2c1b'],
-    water: '#12283d',
-    lot: '#181d26',
-    plaza: '#1c212a',
-    path: '#3d4656',
-    steps: '#566174',
-    casing: '#0b0e13',
-    casingMajor: '#0b0e13',
-    road: '#303947',
-    roadMajor: '#3a4454',
-    rail: '#5d6879',
-    arrow: '#6f7b8d',
-    build: '#222a36',
-    buildLine: '#3d4758',
-    buildShade: '#0d1016',
-    small: '#1b212b',
-    smallLine: '#2c3441',
-    passage: 'rgba(48, 57, 71, 0.8)',
-    street: '#b3bdcc',
-    streetHalo: '#12161d',
-    number: '#9ec2ff',
-    numberHalo: '#222a36',
-    door: '#9ec2ff',
+    ground: '#121417',
+    green: ['#162119', '#18241b', '#1c241a'],
+    water: '#13212e',
+    lot: '#17191d',
+    plaza: '#1b1d21',
+    path: '#3b4047',
+    steps: '#555b64',
+    casing: '#0b0c0e',
+    casingMajor: '#0b0c0e',
+    road: '#2e3238',
+    roadMajor: '#3a3f46',
+    rail: '#5c626b',
+    arrow: '#6e747d',
+    build: '#23262b',
+    buildLine: '#3b3f46',
+    buildShade: '#0c0d0f',
+    small: '#1b1d21',
+    smallLine: '#2b2e33',
+    passage: 'rgba(46, 50, 56, 0.8)',
+    street: '#b9bec5',
+    streetHalo: '#121417',
+    number: '#e8eaed',
+    numberHalo: '#23262b',
+    door: '#e8eaed',
     gate: '#8a94a6',
     barrier: '#ff6a5e',
   },
@@ -707,6 +707,6 @@ export function planLayer(L, plan, options = {}) {
 /** Load the faces the labels are drawn with; resolves to false when they did not arrive in time. */
 export function labelFonts(timeout = 2500) {
   if (!document.fonts || !document.fonts.load) return Promise.resolve(false);
-  const want = ['600 14px "Sofia Sans Condensed"', '700 14px "Sofia Sans Condensed"'].map((f) => document.fonts.load(f, 'Żółć Sielecka 18A'));
+  const want = ['600 14px "Onest"', '700 14px "Onest"'].map((f) => document.fonts.load(f, 'Żółć Sielecka 18A'));
   return Promise.race([Promise.all(want).then(() => true), new Promise((done) => setTimeout(() => done(false), timeout))]).catch(() => false);
 }

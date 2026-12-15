@@ -6,7 +6,7 @@
 //   map tiles       - cached as they are looked at, so the streets around the district stay visible without signal
 // Requests to Claude, the address registry and the address search are never touched. There is no routing server:
 // The number is the build's: the same as VERSION in js/app.js and as version.json. Raise all three with every release.
-const APP = 'paczki-app-v27';
+const APP = 'paczki-app-v28';
 const LIBS = 'paczki-libs-v1';
 const TILES = 'paczki-tiles-v1';
 
@@ -38,9 +38,12 @@ const SHELL = [
   './data/district.json',
   './data/map.json',
   './data/roads.json',
-  './fonts/golos-text-cyrillic.woff2',
-  './fonts/golos-text-latin.woff2',
-  './fonts/golos-text-latin-ext.woff2',
+  './fonts/onest-cyrillic.woff2',
+  './fonts/onest-latin.woff2',
+  './fonts/onest-latin-ext.woff2',
+  './fonts/oswald-cyrillic.woff2',
+  './fonts/oswald-latin.woff2',
+  './fonts/oswald-latin-ext.woff2',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',

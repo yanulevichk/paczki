@@ -21,7 +21,7 @@ import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } f
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 27;
+const VERSION = 28;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -61,7 +61,7 @@ function applyTheme() {
   const name = want === 'light' || want === 'dark' ? want : darkQuery && darkQuery.matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = name;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = name === 'dark' ? '#000000' : '#f2f3f5';
+  if (meta) meta.content = name === 'dark' ? '#0e1013' : '#eef0f2';
   store.saveTheme(want);
   paintMap();
 }
@@ -410,9 +410,32 @@ function parcelLines(s, after) {
   const ours = s.num && (!s.far || s.zone);
   return h('div', { class: 'plines' }, s.parcels.filter((p) => p.st !== 'done').map((p) => {
     const info = ours ? flatInfo(s, p.apt) : '';
-    const kids = [h('b', null, `№${p.no}` + (p.apt ? ` · кв. ${p.apt}` : '')), info ? h('span', null, info) : ours && p.apt ? h('span', { class: 'muted' }, 'подъезд и этаж не записаны') : null];
-    return ours && p.apt ? h('button', { class: 'pline', type: 'button', 'aria-label': `Пачка ${p.no}, квартира ${p.apt}: ${info || 'подъезд и этаж не записаны'}. Изменить`, onclick: () => openFlat(s, p.apt, after) }, ...kids, icon('pen', 16)) : h('div', { class: 'pline' }, ...kids);
+    // printed like the rows of a label: a small word over a large value, the flat, the entrance, the floor
+    const cell = (word, value, cls = '') => h('span', { class: 'lc' + (cls ? ' ' + cls : '') }, h('small', null, word), h('b', null, value));
+    const cells = [cell(`пачка ${p.no}`, p.apt ? `кв. ${p.apt}` : 'без кв.', 'lc-apt')];
+    let code = '';
+    for (const t of info ? info.split(', ') : []) {
+      if (/^подъезд /.test(t)) cells.push(cell('подъезд', t.slice(8)));
+      else if (/^код /.test(t)) code = t.slice(4);
+      else if (/этаж|партер/.test(t)) {
+        const rough = /^примерно /.test(t);
+        const v = t.replace(/^примерно /, '').replace(' этаж', '');
+        cells.push(cell(rough ? 'этаж, примерно' : 'этаж', v));
+      } else cells.push(cell('', t));
+    }
+    if (cells.length === 1) cells.push(h('span', { class: 'lc lc-empty' }, !p.apt ? 'квартиры на этикетке нет' : ours ? 'подъезд и этаж не записаны' : 'не твой район: подъезда не знаю'));
+    const kids = [h('span', { class: 'lcells' }, ...cells), code ? h('span', { class: 'lcode' }, icon('key', 16), 'код ' + code) : null];
+    return ours && p.apt ? h('button', { class: 'pline', type: 'button', 'aria-label': `Пачка ${p.no}, квартира ${p.apt}: ${info || 'подъезд и этаж не записаны'}. Изменить`, onclick: () => openFlat(s, p.apt, after) }, ...kids) : h('div', { class: 'pline' }, ...kids);
   }));
+}
+
+/** The address as a label: its place in the run in large on the left, the street and house beside it, a row per flat under it. */
+function labelCard(s, total, meta, after) {
+  return h('div', { class: 'label' },
+    h('div', { class: 'l-top' },
+      h('span', { class: 'l-no' }, h('b', null, String(s.no)), total ? h('small', null, `из ${total}`) : null),
+      h('span', { class: 'l-addr' }, h('b', null, place(s)), meta)),
+    parcelLines(s, after));
 }
 
 /** "тяжёлая, большая, звонить после 12": the marks and the comment of a parcel in words, '' when there are none. */
@@ -2463,8 +2486,8 @@ function syncBase() {
 function paintMap() {
   if (!map) return;
   const dark = document.documentElement.dataset.theme === 'dark';
-  wash.setStyle({ fillColor: dark ? '#000000' : '#f2f3f5' });
-  outline.setStyle({ color: dark ? '#ff8a33' : '#ff6a00' });
+  wash.setStyle({ fillColor: dark ? '#0e1013' : '#eef0f2' });
+  outline.setStyle({ color: dark ? '#ffd23f' : '#15171a' });
   neighbours.setStyle({ color: dark ? '#9aa4b2' : '#5b6675' });
   if (plan) {
     plan.setTheme(dark ? 'dark' : 'light');
@@ -2493,7 +2516,7 @@ async function loadPlan() {
   // the lettering is measured with the face at hand: when a face of the family arrives later, measure again
   if (document.fonts && document.fonts.addEventListener) {
     document.fonts.addEventListener('loadingdone', (e) => {
-      if (![...(e.fontfaces || [])].some((f) => /Sofia/.test(f.family))) return;
+      if (![...(e.fontfaces || [])].some((f) => /Onest/.test(f.family))) return;
       plan.relabel();
       repaintPlan();
     });
@@ -3489,8 +3512,7 @@ function navPanel(panel) {
   const left = runStops().filter((s) => !s.done).length;
   fill(
     panel,
-    h('div', { class: 'nav-head' }, h('span', { class: 'nav-no' }, String(stop.no)), h('div', { class: 'nav-addr' }, h('b', null, place(stop)), h('small', { id: 'nav-left' }, nav.route ? '' : 'Считаю дорогу'))),
-    parcelLines(stop, () => renderPanel()),
+    labelCard(stop, runStops().length, h('span', { id: 'nav-left' }, nav.route ? '' : 'Считаю дорогу'), () => renderPanel()),
     h('p', { class: 'hint' }, left > 1 ? `После него ещё ${addrs(left - 1)}` : 'Последний адрес рейса'),
     stopTags(stop),
     stop.num ? noteChip(stop, () => renderPanel()) : null,
@@ -3623,6 +3645,43 @@ function loadList(todo) {
   return h('ol', { class: 'load-list', 'aria-label': 'Порядок погрузки' }, items);
 }
 
+/**
+ * The van seen from above, cab at the top and the back doors at the bottom, in three bands: which addresses go
+ * deep by the cab, which in the middle and which by the door. The same split as the list under it.
+ */
+function vanCard(todo) {
+  const order = [];
+  for (const s of todo) for (const p of s.parcels) if (p.st !== 'done') order.push(s);
+  const n = order.length;
+  if (n < 6) return null;
+  const bands = [[], [], []];
+  order.slice().reverse().forEach((s, i) => bands[i < n / 3 ? 0 : i < (2 * n) / 3 ? 1 : 2].push(s));
+  const names = ['У кабины', 'Середина', 'У двери'];
+  const zones = bands.map((list, k) => {
+    const nos = list.map((s) => s.no);
+    const lo = Math.min(...nos);
+    const hi = Math.max(...nos);
+    return h('li', { class: 'vz vz' + k },
+      h('b', null, `${k + 1}. ${names[k]}`),
+      h('span', null, 'адреса ', h('em', null, lo === hi ? String(lo) : `${lo}–${hi}`), ' · ' + packs(list.length)));
+  });
+  const svg = `<svg viewBox="0 0 120 230" width="96" height="184" aria-hidden="true" focusable="false">
+<rect x="4" y="40" width="8" height="26" rx="3" fill="#15171a"/><rect x="108" y="40" width="8" height="26" rx="3" fill="#15171a"/>
+<rect x="4" y="168" width="8" height="26" rx="3" fill="#15171a"/><rect x="108" y="168" width="8" height="26" rx="3" fill="#15171a"/>
+<rect x="0" y="34" width="6" height="12" rx="2" fill="#15171a"/><rect x="114" y="34" width="6" height="12" rx="2" fill="#15171a"/>
+<path d="M14 40 Q14 6 60 6 Q106 6 106 40 V222 H14 Z" fill="#fff" stroke="#15171a" stroke-width="3"/>
+<path d="M24 32 Q26 14 60 14 Q94 14 96 32 Z" fill="#d9dde2" stroke="#15171a" stroke-width="2"/>
+<rect x="20" y="52" width="80" height="52" rx="5" fill="#ffd23f"/>
+<rect x="20" y="110" width="80" height="52" rx="5" fill="#e4e7ea"/>
+<rect x="20" y="168" width="80" height="50" rx="5" fill="#e4e7ea"/>
+<path d="M60 222 V212" stroke="#15171a" stroke-width="2"/>
+<text x="60" y="45" text-anchor="middle" font-size="9" font-weight="700" fill="#15171a" font-family="Onest, Arial, sans-serif">кабина</text>
+</svg>`;
+  const pic = h('span', { class: 'van-pic' });
+  pic.innerHTML = svg;
+  return h('section', { class: 'van', 'aria-label': 'Куда класть в бусе' }, pic, h('ol', { class: 'van-zones' }, ...zones, h('li', { class: 'vz-end' }, 'задние двери')));
+}
+
 /** While the order is still being worked out along the roads, the list may change: say so. */
 function routingHint(todo) {
   return !state.run.road && todo.length > 1 && todo.length <= 150 ? h('p', { class: 'hint', role: 'status' }, 'Порядок ещё уточняется по дорогам: подожди пару секунд, список обновится сам.') : null;
@@ -3694,8 +3753,8 @@ function renderRun() {
     h(
       'section',
       { class: 'next', 'aria-label': 'Следующая остановка' },
-      h('div', { class: 'next-top' }, h('div', { class: 'next-no' }, String(s.no)), h('div', null, h('div', { class: 'next-addr' }, place(s)), h('div', { class: 'next-meta' }, packs(s.parcels.filter((p) => p.st !== 'done').length) + (roughText(s) ? ' · ' + roughText(s) : '')), alien(s))),
-      parcelLines(s, again),
+      labelCard(s, stops.length, h('span', null, packs(s.parcels.filter((p) => p.st !== 'done').length) + (roughText(s) ? ' · ' + roughText(s) : '')), again),
+      alien(s),
       stopTags(s),
       s.num ? noteChip(s, again) : null,
       handRow(s),
@@ -3751,11 +3810,12 @@ function renderRun() {
         h('div', { class: 'run-top' }, h('h1', null, 'Погрузка'), h('span', { class: 'run-count' }, `${packs(left)}, ${addrs(todo.length)}`)),
         h('p', { class: 'lead' }, 'Клади по списку сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'),
         routingHint(todo),
-        go,
         h('button', { class: 'link', type: 'button', onclick: () => { state.run.load = false; commit(); } }, 'Показать рейс по адресам'),
       ),
+      vanCard(todo),
       loadList(todo),
-      h('div', { class: 'run-head' }, h('button', { class: 'btn go wide', type: 'button', onclick: () => letsGo(todo) }, icon('nav', 22), 'Поехали')),
+      // one "Поехали", always in reach: it stays above the tabs while the list scrolls under it
+      h('div', { class: 'go-dock' }, go),
     );
     return;
   }
@@ -3765,7 +3825,9 @@ function renderRun() {
       'div',
       { class: 'run-head' },
       h('div', { class: 'run-top' }, h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'), h('span', { class: 'run-count' }, `отдано ${given} из ${stops.length}` + (failedN ? `, не отдано ${failedN}` : ''))),
-      h('div', { class: 'bar' + (todo.length ? '' : ' full'), role: 'progressbar', 'aria-label': 'Сколько адресов отдано', 'aria-valuemin': '0', 'aria-valuemax': String(stops.length), 'aria-valuenow': String(done.length) }, h('i', { style: `width: ${share}%` })),
+      // one tick per address in the order of the run: green handed over, red not, yellow the one to go to now
+      h('div', { class: 'ticks', role: 'progressbar', 'aria-label': 'Сколько адресов отдано', 'aria-valuemin': '0', 'aria-valuemax': String(stops.length), 'aria-valuenow': String(done.length), 'data-share': String(share) },
+        ...[...done, ...todo].map((s, i) => h('i', { class: s.done ? (s.failed ? 'x' : 'o') : i === done.length ? 'c' : '' }))),
       h('p', { class: 'hint' }, todo.length ? `Осталось ${addrs(todo.length)}, ${packs(left)}.${way}` : `Отдано ${packs(runParcels().length)} на ${onAddrs(done.length)}.`),
       todo.length ? null : h('button', { class: 'btn go wide', type: 'button', onclick: finishRun }, 'Завершить рейс'),
     ),

@@ -12,9 +12,9 @@
   var t = null;
   try { t = localStorage.getItem('paczki.theme'); } catch (e) {}
   if (t === 'auto') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  else if (t !== 'light') t = 'dark'; // black with orange unless the courier chose otherwise
+  else if (t !== 'light') t = 'dark'; // graphite with yellow unless the courier chose otherwise
   document.documentElement.dataset.theme = t;
-  document.querySelector('meta[name="theme-color"]').content = t === 'dark' ? '#000000' : '#f2f3f5';
+  document.querySelector('meta[name="theme-color"]').content = t === 'dark' ? '#0e1013' : '#eef0f2';
 })();
 </script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -23,7 +23,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Пачки">
-<link rel="preload" href="fonts/golos-text-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/oswald-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 <link rel="stylesheet" href="styles.css">
 <!-- every module is asked for at once, not one after another as the imports are read: on a weak signal that is one wait, not five -->
@@ -52,7 +53,7 @@
 <div id="app" data-tab="scan">
   <header class="top">
     <div class="brand">
-      <svg class="brand-mark" viewBox="0 0 100 100" width="34" height="34" aria-hidden="true" focusable="false"><rect width="100" height="100" rx="26" fill="#ff6a00"/><path d="M50 19 77 34.500 50 50 23 34.500z" fill="#fff"/><path d="M23 34.500 50 50v31L23 65.500z" fill="#ffe7d4"/><path d="M77 34.500 50 50v31l27-15.500z" fill="#ffcda3"/><path d="M60.300 24.900 66.700 28.600 39.700 44.100v12.500l-6.400-3.700V40.400z" fill="#ff6a00"/></svg>
+      <svg class="brand-mark" viewBox="0 0 100 100" width="34" height="34" aria-hidden="true" focusable="false"><rect width="100" height="100" rx="26" fill="#ffd23f"/><path d="M50 19 77 34.500 50 50 23 34.500z" fill="#fff"/><path d="M23 34.500 50 50v31L23 65.500z" fill="#ffe7d4"/><path d="M77 34.500 50 50v31l27-15.500z" fill="#ffcda3"/><path d="M60.300 24.900 66.700 28.600 39.700 44.100v12.500l-6.400-3.700V40.400z" fill="#15171a"/></svg>
       <div class="brand-text"><b>Пачки</b><span id="district"></span></div>
     </div>
     <button class="heap" id="heap-btn" type="button" aria-label="Пачек в куче. Открыть карту"><i aria-hidden="true"></i><b id="count">0</b><span id="count-word">в куче</span><small id="count-far" hidden></small></button>
