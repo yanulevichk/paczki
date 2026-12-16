@@ -18,10 +18,11 @@ import { doorFor, doorName } from './doors.js';
 import { flatId, recordOf, guessFloor, guessFromKnown, floorName, flatText, readShared, mergeBooks, sharedText, shareable } from './flats.js';
 import { play, wakeSound, setSound } from './sound.js';
 import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } from './ui.js';
+import { photos } from './photos.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 28;
+const VERSION = 29;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -435,7 +436,96 @@ function labelCard(s, total, meta, after) {
     h('div', { class: 'l-top' },
       h('span', { class: 'l-no' }, h('b', null, String(s.no)), total ? h('small', null, `из ${total}`) : null),
       h('span', { class: 'l-addr' }, h('b', null, place(s)), meta)),
-    parcelLines(s, after));
+    parcelLines(s, after),
+    photoStrip(s, after));
+}
+
+// ---------- photos of the parcels ----------
+// The frame a label was taken in is kept with its parcel, on this phone only. At the door a glance at it says
+// which box of the van this is; a photo of the whole box can be taken again in its place.
+
+/** Keep a photo for a parcel; `p.ph` says there is one, so the lists know it without asking the store. */
+function keepPhoto(p, url) {
+  p.ph = 1;
+  photos.put(p.id, url).then((ok) => {
+    if (ok) return;
+    delete p.ph;
+    store.save(state);
+  });
+}
+
+/** One small picture per parcel still to hand over at a stop, under its label; a tap opens it large. */
+function photoStrip(s, after) {
+  const list = s.parcels.filter((p) => p.st !== 'done');
+  if (!list.some((p) => p.ph)) {
+    // no photo yet: one quiet key to take it, never in the way of "Отдал"
+    return h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(list[0], after) }, icon('camera', 18), list.length > 1 ? `Снять пачку №${list[0].no}` : 'Снять пачку');
+  }
+  return h('div', { class: 'lphotos' }, ...list.map((p) => {
+    if (!p.ph) return h('button', { class: 'lphoto none', type: 'button', 'aria-label': `Снять пачку №${p.no}`, onclick: () => retakePhoto(p, after) }, icon('camera', 22), h('small', null, `№${p.no}`));
+    const img = h('img', { alt: '' });
+    photos.get(p.id).then((url) => {
+      if (url) img.src = url;
+    });
+    return h('button', { class: 'lphoto', type: 'button', 'aria-label': `Фото пачки №${p.no}`, onclick: () => openPhoto(p, after) }, img, h('small', null, `№${p.no}`));
+  }));
+}
+
+/** The photo of a parcel large, with "Переснять" for a picture of the whole box. */
+function openPhoto(p, after) {
+  const img = h('img', { class: 'photo-big', alt: `Пачка №${p.no}` });
+  photos.get(p.id).then((url) => {
+    if (url) img.src = url;
+  });
+  openSheet({
+    title: `Пачка №${p.no}`,
+    body: [
+      h('p', { class: 'hint' }, label(p) + (p.apt ? `, кв. ${p.apt}` : '')),
+      img,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 20), 'Переснять'),
+        h('button', { class: 'btn primary', type: 'button', onclick: closeSheet }, 'Закрыть')),
+      h('p', { class: 'hint' }, 'Фото хранится только в этом телефоне и удаляется, когда рейс закрыт.'),
+    ],
+  });
+}
+
+/** The phone's camera takes the parcel anew; the picture replaces the frame of its label. */
+function retakePhoto(p, after) {
+  if (!p) return;
+  const input = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
+  input.addEventListener('change', async () => {
+    const file = input.files && input.files[0];
+    input.remove();
+    if (!file) return;
+    try {
+      const canvas = await fileToCanvas(file);
+      const k = Math.min(1, 1000 / Math.max(canvas.width, canvas.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(canvas.width * k);
+      c.height = Math.round(canvas.height * k);
+      c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+      p.ph = 1;
+      const ok = await photos.put(p.id, c.toDataURL('image/jpeg', 0.72));
+      if (!ok) {
+        delete p.ph;
+        toast('Фото не сохранилось: в телефоне мало места', 'bad');
+      } else toast(`Фото пачки №${p.no} сохранено`, 'good');
+      store.save(state);
+      closeSheet();
+      if (after) after();
+      else render();
+    } catch {
+      toast('Не получилось открыть фото', 'bad');
+    }
+  });
+  document.body.append(input);
+  input.click();
+}
+
+/** The photos of parcels that are gone (handed over and the run closed, or taken away) are let go. */
+function dropOldPhotos() {
+  photos.keep(state.parcels.map((p) => p.id));
 }
 
 /** "тяжёлая, большая, звонить после 12": the marks and the comment of a parcel in words, '' when there are none. */
@@ -1766,6 +1856,8 @@ function finish(job, p, note = '') {
   job.rough = p.rough || '';
   job.check = !!job.check && !job.moved;
   job.parcelId = p.id;
+  // the frame the label was taken in stays with the parcel: at the door it tells which box this is
+  if (job.thumb && !p.ph) keepPhoto(p, job.thumb);
   job.title = label(p);
   // The number of the parcel and whose it is are on its emblem. A parcel known by its postcode alone has it in the title already.
   job.note = [p.far && p.pc && p.n ? pcText(p.pc) : '', p.st === 'run' ? 'сразу в рейс' : '', note, roughText(p), noteOf(p) ? 'есть заметка' : '', p.far ? '' : habitText(habitOf(habitBook(), keyOf(p), p.s))].filter(Boolean).join(', ');
@@ -3601,6 +3693,7 @@ function finishRun() {
       // the parcels not handed over go back to the heap with their reason
       for (const p of state.parcels) if (p.st === 'done' && p.fail) p.st = 'pool';
       state.parcels = state.parcels.filter((p) => p.st !== 'done');
+      dropOldPhotos();
       for (const p of state.parcels) if (p.st === 'run') p.st = 'pool';
       state.run = null;
       scanMode = 'add';
@@ -3780,7 +3873,7 @@ function renderRun() {
       ),
     ];
     if (open) {
-      if (!s.done) main.push(parcelLines(s, again));
+      if (!s.done) main.push(h('div', { class: 'label' }, parcelLines(s, again), photoStrip(s, again)));
       main.push(setRight(s));
       if (s.num) main.push(noteChip(s, again) || addNote(s));
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
@@ -4733,6 +4826,7 @@ async function loadData(url, waits, onWait = null) {
 async function boot() {
   state = store.load();
   setSound(state.settings.sound);
+  dropOldPhotos();
   // build 19 made black with orange the look of the app: a phone that only had the old default moves to it once
   if (!state.settings.night) {
     state.settings.night = true;
