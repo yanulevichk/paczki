@@ -11,7 +11,8 @@ import { learn, habitOf, habitText, KEEP } from '../js/habit.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
 import { flatId, normApt, recordOf, shareable, guessFloor, guessFromKnown, floorName, flatText, mergeBooks, sharedText, readShared } from '../js/flats.js';
 import { Plan } from '../js/plan.js';
-import { askClaude, parseAnswer, costOf, ReadError } from '../js/ocr.js';
+import { askClaude, parseAnswer, costOf, ReadError, askFirm } from '../js/ocr.js';
+import { firmName, firmFromCode } from '../js/firms.js';
 import { parseAddressCode, parseRoutingCode, labelCodes, mergeCodes, resolveCodes, fingerprint } from '../js/codes.js';
 
 const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
@@ -792,7 +793,7 @@ test('Claude: the request carries the photo, the streets and the form of the ans
   assert.equal(params.fallbacks, 'default');
   assert.equal(params.output_config.effort, 'low');
   assert.equal(params.output_config.format.type, 'json_schema');
-  assert.deepEqual(params.output_config.format.schema.required, ['found', 'street', 'building', 'apartment', 'postcode', 'city', 'parcel']);
+  assert.deepEqual(params.output_config.format.schema.required, ['found', 'street', 'building', 'apartment', 'postcode', 'city', 'parcel', 'company']);
   // the API version the library speaks turns down a request that sets any of these, on every model
   for (const gone of ['temperature', 'top_p', 'top_k', 'thinking']) assert.ok(!(gone in params), gone);
   const [image, words] = params.messages[0].content;
@@ -1337,4 +1338,42 @@ test('entrance, floor and the shared book of flats', () => {
 test('the shared file of the site reads', async () => {
   const file = await readFile(new URL('../doors.json', import.meta.url), 'utf8');
   assert.ok(readShared(file));
+});
+// ---------- firms ----------
+
+test('firms: a business name is taken from a code, a person never is', () => {
+  assert.equal(firmFromCode('A|ABC Sp. z o.o.|Sielecka 10|Warszawa||x||'), 'ABC Sp. z o.o.');
+  assert.equal(firmFromCode('A|Apteka Ziko|Sielecka 10|Warszawa||x||'), 'Apteka Ziko');
+  assert.equal(firmFromCode('A|Jan Kowalski|Sielecka 10|Warszawa||x||'), '');
+  assert.equal(firmFromCode('A|Anna Nowak-Salonen|Sielecka 10|Warszawa||x||'), '');
+  assert.equal(firmName('Kancelaria Adwokacka'), 'Kancelaria Adwokacka');
+  assert.equal(firmName(''), '');
+  const read = onLabelCodesFirm();
+  assert.equal(read.firm, 'XYZ S.A.');
+  assert.equal(labelCodes([{ text: 'A|Jan Kowalski|Sielecka 10|Warszawa||x||', x: 0, y: 0, size: 0 }]).firm, undefined);
+});
+function onLabelCodesFirm() {
+  return labelCodes([{ text: 'A|XYZ S.A.|Sielecka 10|Warszawa||x||', x: 0, y: 0, size: 0 }]);
+}
+
+test('firms: the web lookup sends the firm and the house only, and the searches are paid for', async () => {
+  const answer = { found: true, name: 'Apteka Ziko', entrance: 'с улицы', floor: 'партер', hours: 'пн–пт 8–20', how: '', phone: '', sure: 'yes' };
+  const lib = fakeClaude([
+    { content: [{ type: 'web_search_tool_result', content: [{ type: 'web_search_result', url: 'https://ziko.pl/apteka', title: 'Ziko' }] }], stop_reason: 'pause_turn', usage: { input_tokens: 1000, output_tokens: 10, server_tool_use: { web_search_requests: 1 } } },
+    { content: [{ type: 'text', text: JSON.stringify(answer) }], stop_reason: 'end_turn', usage: { input_tokens: 2000, output_tokens: 100, server_tool_use: { web_search_requests: 1 } } },
+  ]);
+  let paid = null;
+  const got = await askFirm(lib.Anthropic, lib.client, { model: 'claude-opus-5-5', firm: 'Apteka Ziko', address: 'Sielecka 10, 00-738 Warszawa', onUsage: (u) => (paid = u) });
+  assert.equal(got.entrance, 'с улицы');
+  assert.deepEqual(got.sources, [{ url: 'https://ziko.pl/apteka', title: 'Ziko' }]);
+  assert.equal(lib.sent.length, 2);
+  const { params } = lib.sent[0];
+  assert.equal(params.tools[0].type, 'web_search_20260318');
+  assert.equal(params.tools[0].max_uses, 3);
+  assert.match(params.messages[0].content, /Apteka Ziko[\s\S]*Sielecka 10/);
+  // the paused turn goes back as it stood
+  assert.equal(lib.sent[1].params.messages[1].role, 'assistant');
+  assert.equal(paid.searches, 2);
+  assert.equal(paid.input, 3000);
+  assert.ok(Math.abs(costOf(paid) - (3000 * 4 + 110 * 20) / 1e6 - 0.02) < 1e-9);
 });

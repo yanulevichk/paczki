@@ -1287,3 +1287,17 @@ button.pline:active { background: rgba(0, 0, 0, 0.05); }
 .lphoto-add:active, .lphoto:active { filter: brightness(0.92); }
 .label > .plines:first-child .pline:first-child { border-top: 0; }
 .photo-big { display: block; width: 100%; max-height: 62vh; object-fit: contain; border-radius: 14px; background: #000000; }
+/* "me": the dot, and a cone the way the phone looks */
+.me-wrap { position: relative; width: 20px; height: 20px; }
+.me-cone { position: absolute; left: -24px; top: -24px; width: 68px; height: 68px; border-radius: 50%; pointer-events: none; background: conic-gradient(from -32deg, rgba(30, 107, 255, 0.55) 0deg 64deg, transparent 64deg); -webkit-mask-image: radial-gradient(circle, #000 20%, transparent 70%); mask-image: radial-gradient(circle, #000 20%, transparent 70%); }
+ol.steps { margin: 0 0 14px; padding-left: 22px; display: grid; gap: 8px; line-height: 1.4; }
+/* firms: how to get in, under the label */
+.lfirms { display: grid; gap: 1px; border-top: 1px solid var(--paper-line); background: var(--paper-line); }
+.lfirm { display: grid; gap: 3px; width: 100%; padding: 10px 12px; border: 0; background: #fff6cf; color: #15171a; text-align: left; font: 500 15px/1.35 var(--font); }
+.lfirm b { font: 700 16px/1.25 var(--font); }
+.lfirm b small { font: 500 13px/1 var(--font); color: #6b5a12; }
+.lfirm em { font-style: normal; color: #5b5f66; }
+.lfirm.wait { background: var(--paper); color: var(--paper-2); }
+.lfirm:active { filter: brightness(0.95); }
+/* a house off the run while leading: the address alone, across the label */
+.l-top.solo { grid-template-columns: 1fr; }

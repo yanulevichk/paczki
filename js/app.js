@@ -7,7 +7,8 @@ import { readOnPhone } from './reader.js';
 import { groupStops, stopKey, pickClusters, optimizeOrder, matrixOf, pathLength } from './planner.js';
 import { dist, bounds } from './geo.js';
 import { store } from './store.js';
-import { aiRead, checkModel, warmLocalOcr, costOf, MODELS } from './ocr.js';
+import { aiRead, checkModel, warmLocalOcr, costOf, MODELS, findFirm } from './ocr.js';
+import { firmName, getFirm, firmsAt, putFirm, dropFirm } from './firms.js';
 import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
 import { registryFind, osmFind, osmAbout, photonFind } from './services.js';
 import { Roads } from './roads.js';
@@ -22,7 +23,7 @@ import { photos } from './photos.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 29;
+const VERSION = 30;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -437,7 +438,162 @@ function labelCard(s, total, meta, after) {
       h('span', { class: 'l-no' }, h('b', null, String(s.no)), total ? h('small', null, `из ${total}`) : null),
       h('span', { class: 'l-addr' }, h('b', null, place(s)), meta)),
     parcelLines(s, after),
+    firmStrip(s, after),
     photoStrip(s, after));
+}
+
+// ---------- firms: how to get in ----------
+// At a firm the time goes on finding the way in: the gate, the block, the reception, the hours. Claude looks it up
+// on the web once (ocr.js findFirm), the book on the phone keeps it (firms.js), and the label shows it from then on.
+
+const firmBusy = new Set(); // firm keys being looked up now
+/** "Puławska 12, 02-566 Warszawa": the address as a search wants it. No flat, no person. */
+const searchAddress = (x) => `${x.s ?? x.street} ${x.n ?? x.num}, ${[x.pc, (x.c ?? x.city) || db.city].filter(Boolean).join(' ')}`;
+const stopPlace = (x) => place(x);
+
+/** Look a firm up and keep the answer. quiet: started by itself, so only a found answer is told. */
+async function lookFirm(x, name, { quiet = false, after = null } = {}) {
+  const at = stopPlace(x);
+  const busyKey = at + '|' + name;
+  if (firmBusy.has(busyKey)) return;
+  if (!store.getKey()) {
+    if (!quiet) toast('Для поиска фирм нужен ключ Claude: он вписывается в настройках', 'bad');
+    return;
+  }
+  if (!navigator.onLine) {
+    if (!quiet) toast('Нет связи: поищу, когда появится интернет', 'bad');
+    return;
+  }
+  firmBusy.add(busyKey);
+  if (after) after();
+  else render();
+  let cost = 0;
+  try {
+    const f = await findFirm({ apiKey: store.getKey(), model: state.settings.model, firm: name, address: searchAddress(x), onUsage: (u) => { spent(u); cost = costOf(u); store.save(state); } });
+    putFirm(at, name, { ...f, by: 'claude', cost });
+    if (f.found || f.entrance || f.floor || f.hours || f.how) toast(`${f.name || name || 'Фирма'}: нашёл, как войти` + (cost ? ` (${money(cost)})` : ''), 'good');
+    else if (!quiet) toast('Ничего толком не нашёл про эту фирму. Можно записать вход самому.', 'bad');
+  } catch (e) {
+    if (!quiet) toast((e && e.message) || 'Поиск не удался', 'bad');
+  } finally {
+    firmBusy.delete(busyKey);
+    if (after) after();
+    else render();
+  }
+}
+
+/** A firm on a freshly scanned parcel is looked up by itself, once, when there is a key. */
+function autoFirm(p) {
+  if (!p.firm || state.settings.firmAuto === false || !store.getKey()) return;
+  if (getFirm(place(p), p.firm)) return;
+  lookFirm(p, p.firm, { quiet: true });
+}
+
+/** What is known about the firms of a stop, under its label; or a quiet key to look one up. */
+function firmStrip(s, after) {
+  const list = (s.parcels || []).filter((p) => p.st !== 'done');
+  const at = stopPlace(s);
+  const names = [...new Set(list.map((p) => p.firm).filter(Boolean))];
+  const rows = [];
+  const shown = new Set();
+  for (const name of names) {
+    const f = getFirm(at, name);
+    shown.add(name);
+    if (f) rows.push(firmCard(s, name, f, after));
+    else if (firmBusy.has(at + '|' + name)) rows.push(h('div', { class: 'lfirm wait' }, h('b', null, name), h('span', null, 'Ищу в интернете, как войти…')));
+    else rows.push(h('button', { class: 'lphoto-add', type: 'button', onclick: () => lookFirm(s, name, { after }) }, icon('search', 18), `${name}: найти вход`));
+  }
+  // what was found or written for this address with no firm named on the label
+  for (const f of firmsAt(at)) if (!shown.has(f.ask) && (f.ask === '' || !names.length)) rows.push(firmCard(s, f.ask, f, after));
+  if (!rows.length && firmBusy.has(at + '|')) rows.push(h('div', { class: 'lfirm wait' }, h('span', null, 'Ищу в интернете, что за фирма и как войти…')));
+  if (!rows.length) {
+    // a parcel with no flat is often for a firm: one quiet key, never in the way of "Отдал"
+    if (!list.length || list.some((p) => p.apt)) return null;
+    return h('button', { class: 'lphoto-add', type: 'button', onclick: () => askFirmSheet(s, after) }, icon('search', 18), 'Фирма? Найти, как войти');
+  }
+  return h('div', { class: 'lfirms' }, ...rows);
+}
+
+function firmCard(s, name, f, after) {
+  const lines = [
+    f.entrance ? ['Вход', f.entrance] : null,
+    f.floor ? ['Этаж', f.floor] : null,
+    f.hours ? ['Часы', f.hours] : null,
+  ].filter(Boolean);
+  return h('button', { class: 'lfirm', type: 'button', onclick: () => openFirm(s, name, after) },
+    h('b', null, f.name || name || 'Фирма по этому адресу', f.sure === 'yes' || f.by === 'me' ? null : h('small', null, f.sure === 'partly' ? ' · не точно' : ' · почти ничего не нашёл')),
+    ...lines.map(([k, v]) => h('span', null, h('em', null, k + ': '), v)),
+    f.how ? h('span', null, f.how) : null,
+  );
+}
+
+/** Everything about a firm, with a way to put it right, to look again or to forget it. */
+function openFirm(s, name, after) {
+  const at = stopPlace(s);
+  const f = getFirm(at, name);
+  if (!f) return;
+  const row = (k, v) => (v ? h('p', null, h('b', null, k + ': '), v) : null);
+  openSheet({
+    title: f.name || name || 'Фирма',
+    body: [
+      h('p', { class: 'hint' }, place(s) + (f.by === 'me' ? ' · записано вручную' : f.sure === 'yes' ? ' · найдено в интернете' : ' · найдено в интернете, не точно')),
+      row('Вход', f.entrance), row('Этаж', f.floor), row('Часы', f.hours), row('Ещё', f.how),
+      f.phone ? h('p', null, h('b', null, 'Телефон: '), h('a', { href: 'tel:' + f.phone.replace(/[^\d+]/g, '') }, f.phone)) : null,
+      f.sources && f.sources.length ? h('div', { class: 'hint' }, 'Откуда: ', ...f.sources.flatMap((src, i) => [i ? ', ' : '', h('a', { href: src.url, target: '_blank', rel: 'noopener' }, (() => { try { return new URL(src.url).hostname.replace(/^www\./, ''); } catch { return 'ссылка'; } })())])) : null,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => editFirm(s, name, after) }, 'Исправить'),
+        h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); lookFirm(s, name, { after }); } }, 'Искать заново')),
+      h('button', { class: 'link', type: 'button', onclick: () => { dropFirm(at, name); closeSheet(); if (after) after(); else render(); } }, 'Забыть эту запись'),
+    ],
+  });
+}
+
+/** The courier writes the way in himself: it is kept as it is and never overwritten by a search. */
+function editFirm(s, name, after) {
+  const at = stopPlace(s);
+  const f = getFirm(at, name) || {};
+  const field = (label, value, ph) => {
+    const input = h('input', { type: 'text', value: value || '', placeholder: ph });
+    return [h('label', { class: 'field' }, h('span', null, label), input), input];
+  };
+  const [lName, iName] = field('Фирма', f.name || name, 'название');
+  const [lIn, iIn] = field('Вход', f.entrance, 'например: со двора, ворота с домофоном');
+  const [lFl, iFl] = field('Этаж', f.floor, 'например: 3 этаж, ресепшн');
+  const [lHo, iHo] = field('Часы', f.hours, 'например: пн–пт 8–16');
+  const [lHow, iHow] = field('Ещё', f.how, 'что ещё помогает у двери');
+  openSheet({
+    title: 'Как войти',
+    body: [lName, lIn, lFl, lHo, lHow,
+      h('button', { class: 'btn primary wide', type: 'button', onclick: () => {
+        putFirm(at, name, { ...f, name: iName.value.trim(), entrance: iIn.value.trim(), floor: iFl.value.trim(), hours: iHo.value.trim(), how: iHow.value.trim(), found: true, sure: 'yes', by: 'me' });
+        closeSheet();
+        toast('Записал, как войти', 'good');
+        if (after) after(); else render();
+      } }, 'Сохранить')],
+  });
+}
+
+/** A stop with no firm named: the courier says which firm, or lets Claude look at what is at the address. */
+function askFirmSheet(s, after) {
+  const input = h('input', { type: 'text', placeholder: 'например: Apteka Ziko (можно пусто)' });
+  const go = () => {
+    const name = input.value.trim();
+    closeSheet();
+    if (name) for (const p of s.parcels || []) if (p.st !== 'done' && !p.firm) p.firm = name;
+    store.save(state);
+    lookFirm(s, name, { after });
+  };
+  openSheet({
+    title: 'Найти, как войти в фирму',
+    body: [
+      h('label', { class: 'field' }, h('span', null, 'Название фирмы с этикетки'), input),
+      h('p', { class: 'hint' }, 'Claude поищет в интернете вход, этаж и часы. Уйдут только название фирмы и адрес дома. Стоит несколько центов, один раз: потом ответ хранится в телефоне.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); editFirm(s, input.value.trim(), after); } }, 'Записать сам'),
+        h('button', { class: 'btn primary', type: 'button', onclick: go }, icon('search', 20), 'Найти')),
+    ],
+  });
+  setTimeout(() => input.focus(), 50);
 }
 
 // ---------- photos of the parcels ----------
@@ -1447,6 +1603,7 @@ async function readLabel(job, canvas, seen = null, sharp = null) {
   if (codes) {
     job.code = codes.track;
     job.sig = codes.sig;
+    if (codes.firm) job.firm = codes.firm;
     const res = resolveCodes(codes, db);
     if (res && job.quiet) {
       if (twinOf(job)) return; // the camera still looks at a label it has taken
@@ -1468,6 +1625,7 @@ async function readLabel(job, canvas, seen = null, sharp = null) {
       const fields = await aiRead(canvas, { apiKey: store.getKey(), model: state.settings.model, streets: db.streets.map((s) => s.name), city: db.city, onUsage: spent });
       aiFine();
       job.read = fields;
+      if (fields.company && !job.firm) job.firm = firmName(fields.company) || fields.company;
       if (!job.code) job.code = fold(fields.parcel).replace(/[^A-Z0-9]/g, '');
       count('ai');
       return resolveFields(fields, db);
@@ -1858,6 +2016,11 @@ function finish(job, p, note = '') {
   job.parcelId = p.id;
   // the frame the label was taken in stays with the parcel: at the door it tells which box this is
   if (job.thumb && !p.ph) keepPhoto(p, job.thumb);
+  // a parcel for a firm: how to get in is looked up once, while the courier goes on scanning
+  if (job.firm && !p.firm) {
+    p.firm = job.firm;
+    autoFirm(p);
+  }
   job.title = label(p);
   // The number of the parcel and whose it is are on its emblem. A parcel known by its postcode alone has it in the title already.
   job.note = [p.far && p.pc && p.n ? pcText(p.pc) : '', p.st === 'run' ? 'сразу в рейс' : '', note, roughText(p), noteOf(p) ? 'есть заметка' : '', p.far ? '' : habitText(habitOf(habitBook(), keyOf(p), p.s))].filter(Boolean).join(', ');
@@ -2650,6 +2813,7 @@ function locate() {
     toast('В этом браузере нет геолокации', 'bad');
     return;
   }
+  startCompass();
   if (me && Date.now() - me.t < 30000) panToMe();
   else follow = true;
   map.locate({ watch: true, enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
@@ -2670,7 +2834,10 @@ function drawMe() {
   meLayer.clearLayers();
   if (!me) return;
   L.circle([me.lat, me.lon], { radius: Math.min(me.acc || 0, 250), color: '#1e6bff', weight: 1, fillColor: '#1e6bff', fillOpacity: 0.12, interactive: false }).addTo(meLayer);
-  L.marker([me.lat, me.lon], { icon: L.divIcon({ className: 'pin-box', html: h('div', { class: 'me' }), iconSize: [20, 20], iconAnchor: [10, 10] }), interactive: false, keyboard: false, zIndexOffset: 1000 }).addTo(meLayer);
+  const deg = facing();
+  // the cone points the way the phone looks (or the van goes); the map itself is always north up
+  const dot = h('div', { class: 'me-wrap' }, deg == null ? null : h('div', { class: 'me-cone', style: `transform: rotate(${Math.round(deg)}deg)` }), h('div', { class: 'me' }));
+  L.marker([me.lat, me.lon], { icon: L.divIcon({ className: 'pin-box', html: dot, iconSize: [20, 20], iconAnchor: [10, 10] }), interactive: false, keyboard: false, zIndexOffset: 1000 }).addTo(meLayer);
 }
 
 /** Parcels that are not of the district and are still to be dealt with. */
@@ -2963,9 +3130,9 @@ function target(stop) {
   return ways.size === 1 ? [...ways.values()][0] : stop;
 }
 
-/** A house that is not in the run: Google Maps leads there. (A rough mark is given as the address itself.) */
+/** A house that is not in the run (or a stop already handed over): the app's own map leads there too. */
 function navLink(stop, text = 'Вести') {
-  return h('a', { class: 'btn go', href: navHref(stop), target: '_blank', rel: 'noopener' }, icon('nav', 20), text);
+  return h('button', { class: 'btn go', type: 'button', onclick: () => { closeSheet(); found = null; startNav('', { ...stop, parcels: (stop.parcels || []).filter((p) => p.st !== 'done') }); } }, icon('nav', 20), text);
 }
 
 /** A stop of the run: the app's own map leads there, and on from it after "Отдал". */
@@ -3401,7 +3568,8 @@ let navWake = null;
 const NAV_OFF = 40; // metres off the way before it is worked out again
 const TURN_WORDS = { left: 'налево', right: 'направо', 'slight-left': 'левее', 'slight-right': 'правее', straight: 'прямо', back: 'развернись', arrive: 'приехали' };
 
-const navStop = () => (nav ? runStops().find((s) => s.key === nav.key && !s.done) || null : null);
+// a house that is not in the run is led to as well: then nav.free is that house
+const navStop = () => (nav ? nav.free || runStops().find((s) => s.key === nav.key && !s.done) || null : null);
 /** "Направо на Czerniakowska" */
 const turnText = (st) => {
   const w = TURN_WORDS[st.kind] || 'прямо';
@@ -3433,17 +3601,18 @@ async function navWakeOn() {
 }
 
 /** Start leading to a stop of the run (the next one when no key is given). */
-function startNav(key = '') {
+function startNav(key = '', free = null) {
   const stops = runStops().filter((s) => !s.done);
-  const stop = stops.find((s) => s.key === key) || stops[0];
+  const stop = free || stops.find((s) => s.key === key) || stops[0];
   if (!stop) return;
   if (!navigator.geolocation) {
-    toast('В этом браузере нет геолокации: веду через Google Maps', 'bad');
-    window.open(navHref(stop), '_blank', 'noopener');
+    // never off to another app by itself: the courier chooses Google Maps by its link
+    toast('В этом браузере нет геолокации, вести по карте не могу', 'bad');
     return;
   }
+  startCompass();
   const watch = nav ? nav.watch : navigator.geolocation.watchPosition(onNavFix, onNavError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
-  nav = { key: stop.key, route: null, watch, said: new Set(), arrived: false, routeAt: 0, pauseUntil: 0, heading: nav ? nav.heading : null, busy: false };
+  nav = { key: free ? 'free:' + place(stop) : stop.key, free, route: null, watch, said: new Set(), arrived: false, routeAt: 0, pauseUntil: 0, heading: nav ? nav.heading : null, busy: false };
   navWakeOn();
   loadRoads();
   found = null;
@@ -3471,7 +3640,73 @@ function stopNav() {
 
 function onNavError(e) {
   if (!nav) return;
-  toast(e && e.code === 1 ? 'Сайту закрыта геолокация: разреши её, чтобы вести по карте' : 'Не вижу, где ты: проверь GPS', 'bad');
+  if (e && e.code === 1) {
+    locationHelp();
+    return;
+  }
+  toast('Не вижу, где ты: проверь, что GPS включён', 'bad');
+}
+
+/** The site is not allowed to know where the phone is: how to allow it, instead of going off to another app. */
+function locationHelp() {
+  const stop = navStop();
+  const apple = /iPhone|iPad/.test(navigator.userAgent);
+  openSheet({
+    title: 'Разреши геопозицию',
+    body: [
+      h('p', null, 'Чтобы вести по своей карте, приложению нужно знать, где ты.'),
+      apple
+        ? h('ol', { class: 'steps' }, h('li', null, 'Настройки → Конфиденциальность → Службы геолокации: включить.'), h('li', null, 'Там же Safari (или значок «Пачки» на экране): «При использовании».'), h('li', null, 'Вернись и нажми «Вести» ещё раз.'))
+        : h('ol', { class: 'steps' }, h('li', null, 'Нажми на значок слева от адреса сайта (замок или настройки).'), h('li', null, '«Разрешения» → «Местоположение» → «Разрешить».'), h('li', null, 'Проверь, что в шторке телефона включено «Местоположение».'), h('li', null, 'Вернись и нажми «Вести» ещё раз.')),
+      h('div', { class: 'row' },
+        stop ? h('a', { class: 'btn', href: navHref(stop), target: '_blank', rel: 'noopener' }, 'Открыть в Google Maps') : null,
+        h('button', { class: 'btn primary', type: 'button', onclick: () => { closeSheet(); stopNav(); } }, 'Понятно')),
+    ],
+  });
+}
+
+// ---------- the compass: which way the phone looks ----------
+// GPS tells the way only while the van moves. On foot and standing, the phone's compass says it: the dot of
+// "me" gets a cone, and the way is worked out from the side the courier faces.
+let compass = null; // { deg, t }
+let compassOn = false;
+let compassDrawn = 0;
+
+function onTurn(e) {
+  let deg = null;
+  if (Number.isFinite(e.webkitCompassHeading)) deg = e.webkitCompassHeading; // iPhone: degrees from north already
+  else if ((e.absolute || e.type === 'deviceorientationabsolute') && Number.isFinite(e.alpha)) deg = 360 - e.alpha;
+  if (deg == null) return;
+  const turn = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  deg = (deg + turn + 360) % 360;
+  const prev = compass ? compass.deg : null;
+  compass = { deg, t: Date.now() };
+  const moved = prev == null ? 360 : Math.abs(((deg - prev + 540) % 360) - 180);
+  if (map && me && (moved > 4 || Date.now() - compassDrawn > 1000) && Date.now() - compassDrawn > 120) {
+    compassDrawn = Date.now();
+    drawMe();
+  }
+}
+
+/** Ask for the compass. On an iPhone this must happen right on a press of a button. */
+function startCompass() {
+  if (compassOn || typeof window.DeviceOrientationEvent === 'undefined') return;
+  const listen = () => {
+    compassOn = true;
+    if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onTurn);
+    else window.addEventListener('deviceorientation', onTurn);
+  };
+  // only an iPhone has to be asked; newer Chrome has the same call but gives the compass without it
+  if (/iPhone|iPad/.test(navigator.userAgent) && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().then((r) => r === 'granted' && listen()).catch(() => {});
+  } else listen();
+}
+
+/** Which way the courier faces, in degrees from north; null when not known. Moving, GPS; else the compass. */
+function facing() {
+  if (nav && nav.heading != null && nav.movingAt && Date.now() - nav.movingAt < 5000) return nav.heading;
+  if (compass && Date.now() - compass.t < 3000) return compass.deg;
+  return nav ? nav.heading : null;
 }
 
 function onNavFix(pos) {
@@ -3480,7 +3715,10 @@ function onNavFix(pos) {
   const prev = me;
   me = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, t: Date.now() };
   // which way the van faces: the phone says it when moving; else it is told by the last two points
-  if (Number.isFinite(c.heading) && c.speed > 1.5) nav.heading = c.heading;
+  if (Number.isFinite(c.heading) && c.speed > 1.5) {
+    nav.heading = c.heading;
+    nav.movingAt = Date.now();
+  } else if (compass && Date.now() - compass.t < 3000) nav.heading = compass.deg;
   else if (prev) {
     const dx = (me.lon - prev.lon) * 111320 * Math.cos((me.lat * Math.PI) / 180), dy = (me.lat - prev.lat) * 110574;
     if (Math.hypot(dx, dy) > 8) nav.heading = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
@@ -3505,7 +3743,7 @@ async function planNav() {
   let r = null;
   try {
     const graph = await loadRoads();
-    if (graph) r = graph.drive([me.lat, me.lon], nav.heading, goal);
+    if (graph) r = graph.drive([me.lat, me.lon], facing(), goal);
   } catch (e) {
     console.warn('nav', e);
   }
@@ -3599,6 +3837,17 @@ function navHref(stop) {
 /** The panel under the map while leading: the stop, what to hand over there, and "Отдал". */
 function navPanel(panel) {
   const stop = navStop();
+  if (nav.free) {
+    // a house off the run: where it is and how far, a way to stop
+    fill(panel,
+      h('div', { class: 'label' }, h('div', { class: 'l-top solo' }, h('span', { class: 'l-addr' }, h('b', null, place(stop)), h('span', { id: 'nav-left' }, nav.route ? '' : 'Считаю дорогу')))),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: stopNav }, icon('stop', 20), 'Стоп'),
+        h('a', { class: 'link', href: navHref(stop), target: '_blank', rel: 'noopener' }, 'Google Maps')),
+    );
+    updateNav();
+    return;
+  }
   const parcels = stop.parcels.filter((p) => p.st !== 'done');
   const voice = state.settings.voice !== false;
   const left = runStops().filter((s) => !s.done).length;
@@ -3873,7 +4122,7 @@ function renderRun() {
       ),
     ];
     if (open) {
-      if (!s.done) main.push(h('div', { class: 'label' }, parcelLines(s, again), photoStrip(s, again)));
+      if (!s.done) main.push(h('div', { class: 'label' }, parcelLines(s, again), firmStrip(s, again), photoStrip(s, again)));
       main.push(setRight(s));
       if (s.num) main.push(noteChip(s, again) || addNote(s));
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));

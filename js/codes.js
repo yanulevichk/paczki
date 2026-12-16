@@ -2,9 +2,11 @@
 //   the address code - "A|name|street and house|town||reference||", each field cut at 20 characters
 //   the routing code - fixed columns: the depots, the track ID of the parcel, the recipient's postcode
 // They are read before anything else; a photo is read as text (reader.js, ocr.js) only when the codes do not
-// settle the address. The recipient's name is never taken out of a code.
+// settle the address. A person's name is never taken out of a code; a business's name is (firms.js firmFromCode),
+// so that the app can tell the courier how to get into that firm.
 import { resolveFields } from './matcher.js';
 import { parseAnyAddress } from './away.js';
+import { firmFromCode } from './firms.js';
 
 const LIB = 'https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist';
 const FIELD = 20; // the address code holds this many characters of a line at most
@@ -75,7 +77,9 @@ export function labelCodes(found, centre = null) {
   const mine = addr ? routes.filter((c) => !placed(addr) || !placed(c) || far(c, addr) <= 7 * Math.max(addr.size, c.size)) : routes;
   const route = nearest(mine, addr && placed(addr) ? addr : centre);
   if (!addr && !route) return null;
+  const firm = addr ? firmFromCode(addr.text) : '';
   return {
+    ...(firm ? { firm } : {}),
     address: addr ? parseAddressCode(addr.text) : null,
     sig: addr ? fingerprint(addr.text.trimEnd()) : '',
     track: route ? route.route.track : '',
@@ -89,7 +93,8 @@ export function mergeCodes(a, b) {
   if (!a || !b) return a || b || null;
   if (a.sig && b.sig && a.sig !== b.sig) return a;
   if (a.track && b.track && a.track !== b.track) return a;
-  return { address: a.address || b.address, sig: a.sig || b.sig, track: a.track || b.track, postcode: a.postcode || b.postcode, routed: a.routed || b.routed };
+  const firm = a.firm || b.firm || '';
+  return { ...(firm ? { firm } : {}), address: a.address || b.address, sig: a.sig || b.sig, track: a.track || b.track, postcode: a.postcode || b.postcode, routed: a.routed || b.routed };
 }
 
 /**

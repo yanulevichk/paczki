@@ -33,11 +33,13 @@ const PRICES = [
  * About what one answer cost, in US dollars. usage: { model, asked, input, output }, where `model` is the one
  * that answered and `asked` the one the request named; a model the list does not know is priced as the asked one.
  */
-export function costOf({ model = '', asked = '', input = 0, output = 0 }) {
+export function costOf({ model = '', asked = '', input = 0, output = 0, searches = 0 }) {
   const find = (id) => PRICES.find(([name]) => String(id).startsWith(name));
   const [, read, written] = find(model) || find(asked) || PRICES[0];
-  return (input * read + output * written) / 1e6;
+  return (input * read + output * written) / 1e6 + searches * SEARCH_PRICE;
 }
+// a web search is paid for apart from the tokens: 10 dollars for a thousand
+const SEARCH_PRICE = 0.01;
 
 /** kind: auth | denied | billing | model | rate | network | server | refused | format | request | other */
 export class ReadError extends Error {
@@ -63,8 +65,8 @@ function loadSdk() {
 const FIELDS = ['street', 'building', 'apartment', 'postcode', 'city', 'parcel'];
 const ADDRESS_SCHEMA = {
   type: 'object',
-  properties: { found: { type: 'boolean' }, ...Object.fromEntries(FIELDS.map((f) => [f, { type: 'string' }])) },
-  required: ['found', ...FIELDS],
+  properties: { found: { type: 'boolean' }, ...Object.fromEntries([...FIELDS, 'company'].map((f) => [f, { type: 'string' }])) },
+  required: ['found', ...FIELDS, 'company'],
   additionalProperties: false,
 };
 
@@ -82,6 +84,7 @@ Return these fields:
 - apartment: the flat or unit number when the label marks it separately (after "m.", "lok." and similar), otherwise an empty string.
 - postcode: for example "00-738", or an empty string.
 - city: the town, spelled the Polish way with its Polish letters even when the label prints it without them ("Ząbki" for "ZABKI", "Warszawa" for "Warsaw"), or an empty string.
+- company: the recipient's business name when the recipient is a company, shop, office or institution (for example "Apteka Ziko", "ABC Sp. z o.o."). An empty string when the recipient is a private person: never write a person's name here.
 - parcel: the parcel number, digits and letters only. On GLS labels it is the 12-digit number printed between the two square codes. On other labels use the main tracking number. An empty string if it cannot be read.
 
 Polish building numbers can contain a slash themselves ("8/10" may be a single building). When the label prints something like "10/25" with no separate flat marker, put "10/25" into building and leave apartment empty: the app checks it against the real building numbers of the street.
@@ -94,7 +97,7 @@ If the recipient's street is one of them, even abbreviated, printed without the 
 Use an empty string for anything you cannot read. Never guess a digit: an empty building is better than a wrong one.`;
 }
 
-const PLAIN_JSON = ' Answer with one JSON object and nothing else. Its keys: found (true or false), street, building, apartment, postcode, city, parcel (all strings).';
+const PLAIN_JSON = ' Answer with one JSON object and nothing else. Its keys: found (true or false), street, building, apartment, postcode, city, parcel, company (all strings).';
 
 /** What the API said, without the status code and the request details the library adds around it. */
 const said = (e) =>
@@ -156,6 +159,9 @@ export function parseAnswer(text) {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not an object');
   const out = { found: raw.found === true || raw.found === 'true' };
   for (const f of FIELDS) out[f] = raw[f] == null ? '' : String(raw[f]).trim();
+  // a business name only when there is one: a private person's name is never kept
+  const company = raw.company == null ? '' : String(raw.company).trim();
+  if (company) out.company = company;
   return out;
 }
 
@@ -221,6 +227,123 @@ export async function askClaude(Anthropic, client, canvas, { model, streets, cit
     return parseAnswer(text);
   } catch {
     throw new ReadError('format', response.stop_reason === 'max_tokens' ? 'Claude не успел дописать ответ. Сними этикетку ещё раз.' : 'Claude ответил не по форме. Сними этикетку ещё раз.');
+  }
+}
+
+// ---------- how to get into a firm ----------
+// A courier loses most time at firms: which gate, which block, reception on what floor, when they are open.
+// Claude looks it up on the web once; the app keeps the answer for that address (firms.js) and never asks again.
+// Only the firm's name and its street address go out: never a person's name, never a flat.
+
+const FIRM_KEYS = ['name', 'entrance', 'floor', 'hours', 'how', 'phone'];
+const FIRM_SCHEMA = {
+  type: 'object',
+  properties: { found: { type: 'boolean' }, ...Object.fromEntries(FIRM_KEYS.map((f) => [f, { type: 'string' }])), sure: { type: 'string', enum: ['yes', 'partly', 'no'] } },
+  required: ['found', ...FIRM_KEYS, 'sure'],
+  additionalProperties: false,
+};
+
+const FIRM_SYSTEM = `You help a parcel courier in Poland deliver to businesses. A courier with a van and a parcel in hand needs to know, in a few seconds, how to physically reach the recipient at the given street address: which entrance, gate or building of a complex, which floor, whether there is a reception desk, when they are open, and anything else that saves time at the door (goods entrance, intercom name, "wejście od podwórza", a parcel point at the reception).
+
+Search the web: the firm's own site (contact page, "dojazd", "jak do nas trafić"), Google and other business listings, office building pages. Prefer facts about this exact address; a firm with several branches may have a different one elsewhere.
+
+Answer in Russian, short, for a person reading at a door. Fields:
+- found: true when you found the firm at this address.
+- name: the firm's name as it is known at this address.
+- entrance: which entrance, gate, block or staircase, and from which street or side. Empty when unknown.
+- floor: the floor or the office number. Empty when unknown.
+- hours: opening hours of the office or of goods receipt, as short as "пн–пт 8–16". Empty when unknown.
+- how: one or two short sentences of what else helps at the door. Empty when there is nothing.
+- phone: the firm's public phone at this address, or empty.
+- sure: "yes" when the sources clearly say it about this address, "partly" when some of it is likely but not certain, "no" when you found almost nothing.
+
+Never invent: an empty field is better than a guess. No links and no source names in the fields.`;
+
+const FIRM_JSON = ' Answer with one JSON object and nothing else. Its keys: found (true or false), name, entrance, floor, hours, how, phone (strings), sure ("yes", "partly" or "no").';
+
+/** Claude's answer about a firm as text -> the fields. Throws when there is no JSON object in it. */
+export function parseFirm(text) {
+  const a = text.indexOf('{');
+  const b = text.lastIndexOf('}');
+  if (a === -1 || b <= a) throw new Error('no object');
+  const raw = JSON.parse(text.slice(a, b + 1));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not an object');
+  const out = { found: raw.found === true || raw.found === 'true', sure: ['yes', 'partly', 'no'].includes(raw.sure) ? raw.sure : 'no' };
+  for (const f of FIRM_KEYS) out[f] = raw[f] == null ? '' : String(raw[f]).trim();
+  return out;
+}
+
+/**
+ * Look up on the web how to get into a firm. firm: its name ('' to ask what is at the address at all);
+ * address: "Puławska 12, 02-566 Warszawa". Returns the fields of FIRM_SCHEMA and `sources`: [{ url, title }].
+ */
+export async function findFirm({ apiKey, model, firm, address, onUsage = null }) {
+  const Anthropic = await loadSdk();
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 120000 });
+  return askFirm(Anthropic, client, { model, firm, address, onUsage });
+}
+
+/** The lookup itself, apart from the library that carries it. */
+export async function askFirm(Anthropic, client, { model, firm, address, onUsage = null }) {
+  const question = firm
+    ? `Firm: ${firm}\nAddress: ${address}\nHow does a courier get to this firm at this address?`
+    : `Address: ${address}\nWhich businesses or offices are at this address, and how does a courier get in (entrance, floor, reception, hours)? Put the main one in "name".`;
+  const tools = [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', city: 'Warsaw', region: 'Mazowieckie', country: 'PL', timezone: 'Europe/Warsaw' } }];
+  const usage = { input: 0, output: 0, searches: 0, model: '' };
+  const sources = new Map();
+
+  const request = (shape, messages) => {
+    const params = { model, max_tokens: 8000, system: FIRM_SYSTEM, tools, messages };
+    if (shape < 2) params.output_config = { effort: 'low', format: { type: 'json_schema', schema: FIRM_SCHEMA } };
+    else params.output_config = { effort: 'low' };
+    if (shape === 0) return client.beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+    return client.messages.create(params);
+  };
+
+  let shape = HAS_SERVER_FALLBACK.has(model) ? 0 : 1;
+  const first = () => [{ role: 'user', content: shape === 2 ? question + FIRM_JSON : question }];
+  let messages = first();
+  let response;
+  for (let turn = 0; turn < 4; turn++) {
+    try {
+      response = await request(shape, messages);
+    } catch (e) {
+      const err = toReadError(e, Anthropic);
+      // the API did not take the request as written: on the first turn a plainer shape may pass
+      if (err.kind === 'request' && shape < 2 && turn === 0) {
+        shape++;
+        messages = first();
+        turn--;
+        continue;
+      }
+      throw err;
+    }
+    const u = response.usage || {};
+    usage.input += Number(u.input_tokens) || 0;
+    usage.output += Number(u.output_tokens) || 0;
+    usage.searches += Number(u.server_tool_use && u.server_tool_use.web_search_requests) || 0;
+    usage.model = String(response.model || model);
+    for (const b of response.content || []) {
+      if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+        for (const r of b.content) if (r && r.url && sources.size < 4 && !sources.has(r.url)) sources.set(r.url, { url: r.url, title: String(r.title || '') });
+      }
+    }
+    // a long search may stop halfway: it is sent back as it stands and Claude goes on
+    if (response.stop_reason !== 'pause_turn') break;
+    messages = [...messages, { role: 'assistant', content: response.content }];
+  }
+
+  if (onUsage) {
+    try {
+      onUsage({ model: usage.model, asked: model, input: usage.input, output: usage.output, searches: usage.searches });
+    } catch {}
+  }
+  if (response.stop_reason === 'refusal') throw new ReadError('refused', 'Claude отказался искать эту фирму.');
+  const text = (response.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  try {
+    return { ...parseFirm(text), sources: [...sources.values()] };
+  } catch {
+    throw new ReadError('format', 'Claude ответил не по форме. Попробуй ещё раз.');
   }
 }
 
