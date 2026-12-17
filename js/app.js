@@ -20,10 +20,11 @@ import { flatId, recordOf, guessFloor, guessFromKnown, floorName, flatText, read
 import { play, wakeSound, setSound } from './sound.js';
 import { h, fill, icon, openSheet, closeSheet, sheetOpen, ask, toast, plural } from './ui.js';
 import { photos } from './photos.js';
+import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 30;
+const VERSION = 31;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -895,8 +896,77 @@ function openReport() {
       h('pre', { class: 'report' }, text),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: send }, 'Отправить'), h('button', { class: 'btn', type: 'button', onclick: copy }, 'Скопировать')),
       h('p', { class: 'hint' }, 'В отчёте только адреса и номера пачек, без имён. «Отправить» открывает выбор мессенджера.'),
+      // out of the way on purpose: a quiet line at the very bottom of the report
+      h('button', { class: 'link track-link', type: 'button', onclick: openTrack }, dayTrack.on ? 'Запись маршрута: идёт' : 'Запись маршрута'),
     ],
   });
+}
+
+// ---------- the day's track ----------
+
+function openTrack() {
+  const r = dayTrack.rec;
+  const on = dayTrack.on;
+  const has = !!(r && r.pts.length);
+  const go = () => {
+    if (!dayTrack.start()) {
+      toast('В этом браузере нет геолокации', 'bad');
+      return;
+    }
+    startCompass();
+    toast('Записываю маршрут. Держи приложение открытым', 'good');
+    openTrack();
+    render();
+  };
+  const startKey = h('button', { class: 'btn go wide', type: 'button', onclick: () => {
+    if (dayTrack.stale) ask({ title: 'Старая запись', text: `Запись за ${r.day.split('-').reverse().join('.')} ещё не выгружена. Новая запись её заменит.`, yes: 'Начать новую', danger: true, then: () => { dayTrack.clear(); go(); } });
+    else go();
+  } }, has && r.day === todayKey() ? 'Продолжить запись' : 'Начать запись');
+  openSheet({
+    title: 'Запись маршрута',
+    body: [
+      h('p', { class: 'lead' }, on ? 'Идёт запись: где ехал, где стоял, где ставил машину, когда отдавал пачки.' : 'Телефон запишет, где ты ехал и шёл, где ставил машину и сколько стоял, когда отдавал пачки. Вечером выгрузи файл и пришли его Claude в чат для разбора дня.'),
+      has ? h('p', { class: 'track-line' }, (r.day === todayKey() ? '' : `Запись за ${r.day.split('-').reverse().join('.')}: `) + dayLine(r)) : null,
+      on
+        ? h('button', { class: 'btn wide', type: 'button', onclick: () => { dayTrack.stop(); toast('Запись остановлена'); openTrack(); render(); } }, 'Остановить запись')
+        : startKey,
+      has ? h('button', { class: 'btn primary wide', type: 'button', onclick: saveTrack }, icon('list', 20), 'Выгрузить файл') : null,
+      h('p', { class: 'hint' }, 'Пишет, только пока приложение открыто и экран горит: экран сам не гаснет, пока идёт запись. Свернёшь приложение, и в записи будет пропуск. Запись лежит только в этом телефоне, никуда сама не уходит. В файле адреса и время, без имён.'),
+      has && !on ? h('button', { class: 'link', type: 'button', onclick: () => ask({ title: 'Стереть запись', text: 'Запись маршрута сотрётся из телефона. Если файл не выгружен, его не вернуть.', yes: 'Стереть', danger: true, then: () => { dayTrack.clear(); toast('Запись стёрта'); render(); } }) }, 'Стереть запись') : null,
+    ],
+  });
+}
+
+const todayKey = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/** The day as a file: shared to a messenger where the phone can, else saved to the downloads. */
+async function saveTrack() {
+  const r = dayTrack.rec;
+  if (!r) return;
+  const data = dayFile(r, { app: VERSION, district: db ? homeText() : null });
+  const name = `pachki-marshrut-${r.day}.json`;
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const file = new File([blob], name, { type: 'application/json' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: name });
+      dayTrack.savedNow();
+      return;
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: name, hidden: true });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  dayTrack.savedNow();
+  toast(`Файл ${name} сохранён в «Загрузки»`, 'good');
 }
 /** The sheet where the marks and a comment are put on a parcel. */
 function openTags(p, after = null) {
@@ -1197,6 +1267,9 @@ async function startCamera() {
 
 function stopCamera() {
   liveStop();
+  boxFor = null;
+  clearTimeout(boxTimer);
+  $('shutter').classList.remove('box');
   if (stream) for (const t of stream.getTracks()) t.stop();
   stream = null;
   track = null;
@@ -1270,6 +1343,10 @@ function thumbOf(canvas) {
 
 function shoot() {
   liveSeen = Date.now();
+  if (boxFor && camState === 'live') {
+    shootBox();
+    return;
+  }
   if (camState === 'rest') {
     startCamera();
     return;
@@ -1289,6 +1366,45 @@ function shoot() {
   blink();
   signal('shot');
   enqueue(canvas, { sharp: grabFrame(SHARP_SIDE) });
+}
+
+// ---------- the photo of the box ----------
+// The label is read up close; at the door it is the box that is looked for: big, small, red, black. So for a
+// moment after a label is read, the big key takes the whole box instead, from the same live camera: step back,
+// one press, no camera app. A press that does not come leaves the frame of the label as the photo. A new label
+// in sight ends the moment at once, so the key is never in the way of the next one.
+const BOX_WAIT = 10000;
+let boxFor = null; // { id, no }: the parcel whose box the key takes now
+let boxTimer = 0;
+
+function boxOffer(p) {
+  if (db.sorting || camState !== 'live' || tab !== 'scan' || p.st === 'done') return;
+  boxFor = { id: p.id, no: p.no };
+  $('shutter').classList.remove('box'); // the line runs anew for each parcel
+  clearTimeout(boxTimer);
+  boxTimer = setTimeout(boxEnd, BOX_WAIT);
+  renderFinder();
+}
+
+function boxEnd() {
+  clearTimeout(boxTimer);
+  if (!boxFor) return;
+  boxFor = null;
+  renderFinder();
+}
+
+function shootBox() {
+  const p = state.parcels.find((x) => x.id === boxFor.id);
+  boxEnd();
+  const canvas = p && grabFrame(1000, 1);
+  if (!canvas) return;
+  blink();
+  signal('shot');
+  // the frame a code was just read in must not be read again as a new label
+  taken = glance(canvas);
+  keepPhoto(p, canvas.toDataURL('image/jpeg', 0.72));
+  store.save(state);
+  toast(`Фото пачки №${p.no} сохранено`, 'good');
 }
 
 /** The finder blinks: a label has been taken. */
@@ -1378,6 +1494,7 @@ async function liveLook() {
   still = null; // a label with a code is taken by its code
   const same = sight && sight.sig === codes.sig && (!sight.track || !codes.track || sight.track === codes.track);
   if (!same) {
+    boxEnd(); // another label in front of the camera: the key is for labels again
     sight = { sig: codes.sig, track: codes.track, since: now, at: now, shot: false, codes };
     // both codes of the label at the first look: it is held in front of the camera, take it at once
     if (!codes.routed) return;
@@ -2016,6 +2133,8 @@ function finish(job, p, note = '') {
   job.parcelId = p.id;
   // the frame the label was taken in stays with the parcel: at the door it tells which box this is
   if (job.thumb && !p.ph) keepPhoto(p, job.thumb);
+  // and the key offers the box itself right away, while the parcel is still in hand
+  if (job.thumb && job.mode !== 'check') boxOffer(p);
   // a parcel for a firm: how to get in is looked up once, while the courier goes on scanning
   if (job.firm && !p.firm) {
     p.firm = job.firm;
@@ -2202,7 +2321,18 @@ function renderFinder() {
   const caps = camState === 'live' && track && track.getCapabilities ? track.getCapabilities() : {};
   $('torch-btn').hidden = !caps.torch;
   const check = state.run && scanMode === 'check';
-  $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : camState === 'rest' ? 'Включить камеру' : 'Открыть камеру';
+  const box = !!boxFor && camState === 'live';
+  $('shutter-text').textContent = box ? `Снять пачку №${boxFor.no}` : camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : camState === 'rest' ? 'Включить камеру' : 'Открыть камеру';
+  const shutter = $('shutter');
+  // the key wears another look while it takes the box, and a line under it runs out with the moment
+  if (shutter.classList.contains('box') !== box) {
+    shutter.classList.toggle('box', box);
+    if (box) {
+      shutter.style.animation = 'none';
+      void shutter.offsetWidth;
+      shutter.style.animation = '';
+    }
+  }
   const chip = $('engine-chip');
   const claude = aiOn() && !aiResting();
   chip.textContent = claude ? (state.settings.engine === 'ai' ? 'Код, потом Claude' : 'Код, телефон, Claude') : aiResting() ? 'Код и телефон, Claude молчит' : 'Код и телефон';
@@ -3516,6 +3646,9 @@ function deliver(key, yes, fail = null) {
     }
   }
   if (fail) toast('Не отдал: ' + (FAIL_NAME.get(fail.why) || '').toLowerCase(), 'good');
+  // the day's track, when it is written, gets the moment and the address (never a name)
+  const was = runStops().find((s) => s.key === key);
+  if (was) dayTrack.note(yes ? (fail ? 'fail' : 'done') : 'back', `${place(was)}, ${packs(was.parcels.length)}` + (fail ? `: ${(FAIL_NAME.get(fail.why) || '').toLowerCase()}` : ''));
   const handed = yes && !fail ? runStops().find((s) => s.key === key) : null;
   // handed over the stop being led to: the leading turns to the next stop before the screens are drawn again
   const leading = yes && nav && nav.key === key;
@@ -3922,6 +4055,7 @@ function finishRun() {
     text: `Отдано: ${packs(gone)}.` + (failed ? ` Не отдано: ${packs(failed)}, вернутся в кучу с причиной.` : '') + (back ? ` Не объехал: ${packs(back)}, они вернутся в кучу, их можно взять в следующий рейс.` : '') + ' Рейс попадёт в отчёт за день.',
     yes: 'Завершить рейс',
     then: () => {
+      dayTrack.note('end', `рейс закрыт: отдано ${packs(gone)}` + (failed ? `, не отдано ${packs(failed)}` : '') + (back ? `, не объехал ${packs(back)}` : ''));
       stopNav();
       for (const p of again) {
         if (p.st !== 'run' || !p.retry) continue;
@@ -4031,6 +4165,7 @@ function routingHint(todo) {
 
 /** "Поехали": the loading is done, the app's own navigator leads to the first address and on from it. */
 function letsGo(todo) {
+  dayTrack.note('go', `рейс: ${packs(todo.reduce((n, s) => n + s.parcels.length, 0))}, ${addrs(todo.length)}`);
   state.run.load = false;
   commit();
   if (todo.length) startNav(todo[0].key);
@@ -4166,7 +4301,7 @@ function renderRun() {
     h(
       'div',
       { class: 'run-head' },
-      h('div', { class: 'run-top' }, h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'), h('span', { class: 'run-count' }, `отдано ${given} из ${stops.length}` + (failedN ? `, не отдано ${failedN}` : ''))),
+      h('div', { class: 'run-top' }, h('h1', null, todo.length ? 'Рейс' : 'Всё отдано'), dayTrack.on ? h('button', { class: 'rec-dot', type: 'button', 'aria-label': 'Идёт запись маршрута', onclick: openTrack }, 'запись') : null, h('span', { class: 'run-count' }, `отдано ${given} из ${stops.length}` + (failedN ? `, не отдано ${failedN}` : ''))),
       // one tick per address in the order of the run: green handed over, red not, yellow the one to go to now
       h('div', { class: 'ticks', role: 'progressbar', 'aria-label': 'Сколько адресов отдано', 'aria-valuemin': '0', 'aria-valuemax': String(stops.length), 'aria-valuenow': String(done.length), 'data-share': String(share) },
         ...[...done, ...todo].map((s, i) => h('i', { class: s.done ? (s.failed ? 'x' : 'o') : i === done.length ? 'c' : '' }))),
@@ -4470,6 +4605,8 @@ function openSettings() {
         e.target.disabled = false;
       } }, 'Проверить обновление'),
       build,
+      // the day's track lives here, out of the way, and under the report of the day
+      h('button', { class: 'link track-link', type: 'button', onclick: openTrack }, dayTrack.on ? 'Запись маршрута: идёт' : 'Запись маршрута'),
     ),
     block(
       'Администратор',
@@ -5076,6 +5213,7 @@ async function boot() {
   state = store.load();
   setSound(state.settings.sound);
   dropOldPhotos();
+  dayTrack.resume(); // a new build reloads the app: a day being written goes on being written
   // build 19 made black with orange the look of the app: a phone that only had the old default moves to it once
   if (!state.settings.night) {
     state.settings.night = true;

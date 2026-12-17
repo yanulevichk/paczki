@@ -13,6 +13,7 @@ import { flatId, normApt, recordOf, shareable, guessFloor, guessFromKnown, floor
 import { Plan } from '../js/plan.js';
 import { askClaude, parseAnswer, costOf, ReadError, askFirm } from '../js/ocr.js';
 import { firmName, firmFromCode } from '../js/firms.js';
+import { readDay, dayFile, meters } from '../js/track.js';
 import { parseAddressCode, parseRoutingCode, labelCodes, mergeCodes, resolveCodes, fingerprint } from '../js/codes.js';
 
 const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
@@ -1376,4 +1377,40 @@ test('firms: the web lookup sends the firm and the house only, and the searches 
   assert.equal(paid.searches, 2);
   assert.equal(paid.input, 3000);
   assert.ok(Math.abs(costOf(paid) - (3000 * 4 + 110 * 20) / 1e6 - 0.02) < 1e-9);
+});
+test('the day track: drives, parkings with the walk to the doors, long stands', () => {
+  // a made-up day: 2 km by van, parked 6 minutes with 150 m to a door and back, 1 km more, then 4 minutes standing
+  const M = 1 / 111195; // degrees of latitude per metre
+  const pts = [];
+  let t = 1_800_000_000, lat = 52.2, lon = 21.03;
+  const at = (dLat = 0, dLon = 0, spd = null) => pts.push([t, +(lat + dLat).toFixed(6), +(lon + dLon).toFixed(6), 6, spd]);
+  for (let i = 0; i < 200; i++, t += 1) { if (i % 3 === 0) at(0, 0, 10); lat += 10 * M; } // 2 km north at 10 m/s
+  const park = [lat, lon];
+  for (let s = 0; s <= 360; s += 15, t += 15) {
+    const k = s <= 180 ? s / 180 : (360 - s) / 180; // to the door and back at walking pace
+    at(0, (150 * k * M) / Math.cos((lat * Math.PI) / 180), 1.2);
+  }
+  for (let i = 0; i < 100; i++, t += 1) { if (i % 3 === 0) at(0, 0, 10); lat += 10 * M; } // 1 km more
+  for (let s = 0; s <= 240; s += 20, t += 20) at(0, 0, 0); // standing 4 minutes
+  const ev = [[pts[80][0], 'go', 'рейс'], [park ? pts.find((p) => p[0] > 1_800_000_000 + 380)[0] : 0, 'done', 'Sielecka 10, 1 пачка']];
+  const day = readDay({ day: '2027-01-01', pts, ev });
+  assert.ok(Math.abs(day.driveM - 3000) < 250, `driven ${day.driveM}`);
+  assert.ok(day.walkM > 220 && day.walkM < 400, `walked ${day.walkM}`);
+  assert.ok(day.parks.length >= 1);
+  const first = day.parks[0];
+  assert.ok(meters([first.lat, first.lon], park) < 40, 'parked where the drive ended');
+  assert.ok(first.t1 - first.t0 >= 340 && first.t1 - first.t0 <= 400, `parked ${first.t1 - first.t0} s`);
+  assert.ok(first.awayM > 120 && first.awayM < 170, `went ${first.awayM} m from the van`);
+  assert.deepEqual(first.done, ['Sielecka 10, 1 пачка']);
+  assert.ok(day.stays.some((s) => s.t1 - s.t0 >= 200), 'the four minutes standing are a long stand');
+  assert.equal(day.gaps.length, 0);
+  // the file: a summary on top, the points as they were
+  const file = dayFile({ day: '2027-01-01', pts, ev }, { app: 31 });
+  assert.equal(file.points.length, pts.length);
+  assert.equal(file.parks[0].done[0], 'Sielecka 10, 1 пачка');
+  assert.ok(file.km.drive > 2.7 && file.km.drive < 3.3);
+  // a gap: the app was closed for ten minutes
+  const gap = pts.slice(0, 50).concat(pts.slice(50).map((p) => [p[0] + 600, ...p.slice(1)]));
+  assert.equal(readDay({ pts: gap, ev: [] }).gaps.length, 1);
+  assert.equal(readDay({ pts: [], ev: [] }).parks.length, 0);
 });
