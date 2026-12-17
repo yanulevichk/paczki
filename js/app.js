@@ -24,7 +24,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 32;
+const VERSION = 33;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -633,6 +633,21 @@ function photoStrip(s, after) {
     h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(bare, after) }, icon('camera', 18), list.length > 1 ? `Сфоткать коробку №${bare.no}` : 'Сфоткать коробку'));
 }
 
+/**
+ * The square "Фото коробки" at the end of a row of the parcel list and of the loading list. No photo of the box
+ * yet: a camera and the words, one tap opens the phone's camera. With one: the photo, a tap shows it large.
+ */
+function boxCell(p, after) {
+  if (p.ph === 2) {
+    const img = h('img', { alt: '' });
+    photos.get(p.id).then((url) => {
+      if (url) img.src = url;
+    });
+    return h('button', { class: 'box-cell', type: 'button', 'aria-label': `Фото коробки №${p.no}`, onclick: () => openPhoto(p, after) }, img);
+  }
+  return h('button', { class: 'box-cell none', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 22), h('small', null, 'Фото коробки'));
+}
+
 /** The photo of a parcel large, with "Переснять" for a picture of the whole box. */
 function openPhoto(p, after) {
   const img = h('img', { class: 'photo-big', alt: `Пачка №${p.no}` });
@@ -672,7 +687,7 @@ function retakePhoto(p, after) {
       if (!ok) {
         delete p.ph;
         toast('Фото не сохранилось: в телефоне мало места', 'bad');
-      } else toast(`Фото пачки №${p.no} сохранено`, 'good');
+      } else toast(`Фото коробки №${p.no} сохранено`, 'good');
       store.save(state);
       closeSheet();
       if (after) after();
@@ -1214,7 +1229,10 @@ function render() {
   $('count-far').textContent = alien ? `+${alien}` : '';
   $('heap-btn').setAttribute('aria-label', db.sorting ? `Пачек в куче: ${own}. Открыть карту` : `Моих пачек: ${own}` + (alien ? `, не моих: ${alien}` : '') + '. Открыть карту');
   // the badge counts the addresses still ahead; with none left it goes away
-  $('tab-run-n').textContent = String(runStops().filter((s) => !s.done).length || '');
+  // before a run the tab is the list of the courier's own parcels, during one it is the run
+  const runTab = !state.run && !db.sorting;
+  document.querySelector('button[data-tab="run"] .tab-text').textContent = runTab ? 'Пачки' : 'Рейс';
+  $('tab-run-n').textContent = String((runTab ? ownPool().length : runStops().filter((s) => !s.done).length) || '');
   if (tab === 'scan') renderScan();
   if (tab === 'map') renderMap();
   if (tab === 'run') renderRun();
@@ -1408,7 +1426,7 @@ function shootBox() {
   taken = glance(canvas);
   keepPhoto(p, canvas.toDataURL('image/jpeg', 0.72), 2);
   store.save(state);
-  toast(`Фото пачки №${p.no} сохранено`, 'good');
+  toast(`Фото коробки №${p.no} сохранено`, 'good');
 }
 
 /** The finder blinks: a label has been taken. */
@@ -2326,7 +2344,7 @@ function renderFinder() {
   const caps = camState === 'live' && track && track.getCapabilities ? track.getCapabilities() : {};
   $('torch-btn').hidden = !caps.torch;
   const check = state.run && scanMode === 'check';
-  $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : camState === 'rest' ? 'Включить камеру' : 'Открыть камеру';
+  $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Сканировать этикетку') : camState === 'rest' ? 'Включить камеру' : 'Открыть камеру';
   // the key for the box, above the shutter; a line under it runs out with its time
   const box = !!boxFor && camState === 'live';
   const boxBtn = $('box-btn');
@@ -2334,7 +2352,7 @@ function renderFinder() {
   $('screen-scan').classList.toggle('boxing', box);
   if (box && boxBtn.dataset.no !== String(boxFor.no)) {
     boxBtn.dataset.no = String(boxFor.no);
-    fill(boxBtn, icon('camera', 26), h('span', null, `Сфоткать пачку №${boxFor.no}`));
+    fill(boxBtn, icon('camera', 26), h('span', null, `Сфоткать коробку №${boxFor.no}`));
   }
   if (box && !boxBtn.classList.contains('on')) {
     void boxBtn.offsetWidth;
@@ -2414,7 +2432,7 @@ function takeAll() {
 function renderFeed() {
   const feed = $('feed');
   feed.dataset.empty = state.settings.shoot !== false
-    ? (db.sorting ? 'Наведи камеру на этикетку: сниму сам и крупно напишу номер кучи.' : 'Наведи камеру на этикетку: сниму сам и скажу, твоя пачка или нет.') + ' Не ловит — нажми кнопку.'
+    ? (db.sorting ? 'Наведи камеру на этикетку: сниму сам и крупно напишу номер кучи.' : 'Наведи камеру на этикетку: сниму сам и скажу, твоя пачка или нет. Потом отойди на шаг и нажми белую «Сфоткать коробку».') + ' Не ловит — нажми кнопку.'
     : 'Наведи камеру на этикетку и нажми кнопку.';
   fill(feed, ...jobs.slice(0, 14).map(jobRow));
 }
@@ -4126,6 +4144,7 @@ function loadList(todo) {
             h('b', null, place(s) + (p.apt ? `, кв. ${p.apt}` : '')),
             h('small', null, `пачка №${p.no} · адрес ${s.no} из ${total}`, when ? h('em', null, ' · ' + when) : null),
           ),
+          boxCell(p, () => renderRun()),
         ),
       );
     });
@@ -4199,6 +4218,31 @@ function renderRun() {
         h('p', { class: 'lead' }, n ? 'Разложил кучи? Нажми, и для каждого района будет порядок от склада: первая точка для Buttermile и что класть в начало буса, а что к двери.' : 'Снимай пачки: приложение крупно напишет, в чью кучу каждая.'),
         h('button', { class: 'btn primary wide', type: 'button', onclick: () => (n ? openPiles() : setTab('scan')) }, n ? 'Разобрал пачки' : 'Снимать этикетки'),
       ),
+    );
+    return;
+  }
+  if (!state.run && ownPool().length) {
+    // Before the run: every parcel of his own, with the photo of its box, and one key that makes the route.
+    const own = ownPool().slice().sort((a, b) => label(a).localeCompare(label(b), 'pl', { numeric: true }));
+    const boxed = own.filter((p) => p.ph === 2).length;
+    const aliens = alienPool().length;
+    fill(box,
+      h('div', { class: 'run-head' },
+        h('div', { class: 'run-top' }, h('h1', null, 'Мои пачки'), h('span', { class: 'run-count' }, `${packs(own.length)}, ${addrs(groupStops(own).length)}`)),
+        h('p', { class: 'lead' }, 'Проверь адреса. Справа у каждой пачки — «Фото коробки»: нажми и сфоткай коробку целиком, чтобы у двери сразу её узнать.'),
+        h('p', { class: 'hint' }, `Коробки сфотканы: ${boxed} из ${own.length}` + (aliens ? `. Не из твоего района: ${packs(aliens)}, они на карте.` : '.')),
+      ),
+      h('ol', { class: 'load-list pool-list', 'aria-label': 'Мои пачки' }, ...own.map((p) =>
+        h('li', { class: 'load-row' },
+          h('span', { class: 'load-no' }, String(p.no)),
+          h('button', { class: 'load-text pool-tap', type: 'button', onclick: () => showParcel(p) },
+            h('b', null, label(p)),
+            h('small', null, `пачка №${p.no}` + (p.rough ? ' · ' + roughText(p) : ''))),
+          boxCell(p, () => renderRun()),
+        ))),
+      h('div', { class: 'go-dock' },
+        h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 22), `Построить маршрут: ${packs(own.length)}`),
+        h('button', { class: 'link', type: 'button', onclick: () => setTab('map') }, 'Взять только часть — на карте')),
     );
     return;
   }
@@ -4296,7 +4340,7 @@ function renderRun() {
     fill(box,
       h('div', { class: 'run-head' },
         h('div', { class: 'run-top' }, h('h1', null, 'Погрузка'), h('span', { class: 'run-count' }, `${packs(left)}, ${addrs(todo.length)}`)),
-        h('p', { class: 'lead' }, 'Клади по списку сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'),
+        h('p', { class: 'lead' }, 'Клади по списку сверху вниз: первая — в глубину к кабине, последняя — у задней двери. Кладёшь пачку — нажми справа «Фото коробки» и сфоткай её целиком.'),
         routingHint(todo),
         h('button', { class: 'link', type: 'button', onclick: () => { state.run.load = false; commit(); } }, 'Показать рейс по адресам'),
       ),
