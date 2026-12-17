@@ -24,7 +24,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 31;
+const VERSION = 32;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -602,8 +602,8 @@ function askFirmSheet(s, after) {
 // which box of the van this is; a photo of the whole box can be taken again in its place.
 
 /** Keep a photo for a parcel; `p.ph` says there is one, so the lists know it without asking the store. */
-function keepPhoto(p, url) {
-  p.ph = 1;
+function keepPhoto(p, url, kind = 1) {
+  p.ph = kind; // 1: the frame of the label, 2: the box itself
   photos.put(p.id, url).then((ok) => {
     if (ok) return;
     delete p.ph;
@@ -616,9 +616,11 @@ function photoStrip(s, after) {
   const list = s.parcels.filter((p) => p.st !== 'done');
   if (!list.some((p) => p.ph)) {
     // no photo yet: one quiet key to take it, never in the way of "Отдал"
-    return h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(list[0], after) }, icon('camera', 18), list.length > 1 ? `Снять пачку №${list[0].no}` : 'Снять пачку');
+    return h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(list[0], after) }, icon('camera', 18), list.length > 1 ? `Сфоткать коробку №${list[0].no}` : 'Сфоткать коробку');
   }
-  return h('div', { class: 'lphotos' }, ...list.map((p) => {
+  // a parcel with only the frame of its label gets one plain key for a photo of the box
+  const bare = list.find((p) => p.ph !== 2);
+  const strip = h('div', { class: 'lphotos' }, ...list.map((p) => {
     if (!p.ph) return h('button', { class: 'lphoto none', type: 'button', 'aria-label': `Снять пачку №${p.no}`, onclick: () => retakePhoto(p, after) }, icon('camera', 22), h('small', null, `№${p.no}`));
     const img = h('img', { alt: '' });
     photos.get(p.id).then((url) => {
@@ -626,6 +628,9 @@ function photoStrip(s, after) {
     });
     return h('button', { class: 'lphoto', type: 'button', 'aria-label': `Фото пачки №${p.no}`, onclick: () => openPhoto(p, after) }, img, h('small', null, `№${p.no}`));
   }));
+  if (!bare) return strip;
+  return h('div', null, strip,
+    h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(bare, after) }, icon('camera', 18), list.length > 1 ? `Сфоткать коробку №${bare.no}` : 'Сфоткать коробку'));
 }
 
 /** The photo of a parcel large, with "Переснять" for a picture of the whole box. */
@@ -640,7 +645,7 @@ function openPhoto(p, after) {
       h('p', { class: 'hint' }, label(p) + (p.apt ? `, кв. ${p.apt}` : '')),
       img,
       h('div', { class: 'row' },
-        h('button', { class: 'btn', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 20), 'Переснять'),
+        h('button', { class: 'btn', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 20), p.ph === 2 ? 'Переснять' : 'Сфоткать коробку'),
         h('button', { class: 'btn primary', type: 'button', onclick: closeSheet }, 'Закрыть')),
       h('p', { class: 'hint' }, 'Фото хранится только в этом телефоне и удаляется, когда рейс закрыт.'),
     ],
@@ -662,7 +667,7 @@ function retakePhoto(p, after) {
       c.width = Math.round(canvas.width * k);
       c.height = Math.round(canvas.height * k);
       c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
-      p.ph = 1;
+      p.ph = 2;
       const ok = await photos.put(p.id, c.toDataURL('image/jpeg', 0.72));
       if (!ok) {
         delete p.ph;
@@ -1269,7 +1274,8 @@ function stopCamera() {
   liveStop();
   boxFor = null;
   clearTimeout(boxTimer);
-  $('shutter').classList.remove('box');
+  $('box-btn').hidden = true;
+  $('screen-scan').classList.remove('boxing');
   if (stream) for (const t of stream.getTracks()) t.stop();
   stream = null;
   track = null;
@@ -1343,10 +1349,6 @@ function thumbOf(canvas) {
 
 function shoot() {
   liveSeen = Date.now();
-  if (boxFor && camState === 'live') {
-    shootBox();
-    return;
-  }
   if (camState === 'rest') {
     startCamera();
     return;
@@ -1369,18 +1371,18 @@ function shoot() {
 }
 
 // ---------- the photo of the box ----------
-// The label is read up close; at the door it is the box that is looked for: big, small, red, black. So for a
-// moment after a label is read, the big key takes the whole box instead, from the same live camera: step back,
-// one press, no camera app. A press that does not come leaves the frame of the label as the photo. A new label
-// in sight ends the moment at once, so the key is never in the way of the next one.
-const BOX_WAIT = 10000;
-let boxFor = null; // { id, no }: the parcel whose box the key takes now
+// The label is read up close; at the door it is the box that is looked for: big, small, red, black. So after a
+// label is read, a key of its own shows above the shutter, "Сфоткать пачку №7": step back, one press, the same
+// live camera, no camera app. Not pressed, it goes after a while or when the next parcel comes, and the frame of
+// the label stays the photo. The shutter itself stays for labels, so the next label is never in its way.
+const BOX_WAIT = 25000;
+let boxFor = null; // { id, no, sig }: the parcel whose box the key takes now
 let boxTimer = 0;
 
 function boxOffer(p) {
-  if (db.sorting || camState !== 'live' || tab !== 'scan' || p.st === 'done') return;
-  boxFor = { id: p.id, no: p.no };
-  $('shutter').classList.remove('box'); // the line runs anew for each parcel
+  if (camState !== 'live' || tab !== 'scan' || p.st === 'done') return;
+  boxFor = { id: p.id, no: p.no, sig: p.sig || '' };
+  $('box-btn').classList.remove('on'); // the line under it runs anew for each parcel
   clearTimeout(boxTimer);
   boxTimer = setTimeout(boxEnd, BOX_WAIT);
   renderFinder();
@@ -1394,6 +1396,8 @@ function boxEnd() {
 }
 
 function shootBox() {
+  if (!boxFor) return;
+  liveSeen = Date.now();
   const p = state.parcels.find((x) => x.id === boxFor.id);
   boxEnd();
   const canvas = p && grabFrame(1000, 1);
@@ -1402,7 +1406,7 @@ function shootBox() {
   signal('shot');
   // the frame a code was just read in must not be read again as a new label
   taken = glance(canvas);
-  keepPhoto(p, canvas.toDataURL('image/jpeg', 0.72));
+  keepPhoto(p, canvas.toDataURL('image/jpeg', 0.72), 2);
   store.save(state);
   toast(`Фото пачки №${p.no} сохранено`, 'good');
 }
@@ -1492,9 +1496,10 @@ async function liveLook() {
     return;
   }
   still = null; // a label with a code is taken by its code
+  // the box being photographed carries the label just taken: it is not a new parcel
+  if (boxFor && boxFor.sig && codes.sig === boxFor.sig) return;
   const same = sight && sight.sig === codes.sig && (!sight.track || !codes.track || sight.track === codes.track);
   if (!same) {
-    boxEnd(); // another label in front of the camera: the key is for labels again
     sight = { sig: codes.sig, track: codes.track, since: now, at: now, shot: false, codes };
     // both codes of the label at the first look: it is held in front of the camera, take it at once
     if (!codes.routed) return;
@@ -2321,17 +2326,23 @@ function renderFinder() {
   const caps = camState === 'live' && track && track.getCapabilities ? track.getCapabilities() : {};
   $('torch-btn').hidden = !caps.torch;
   const check = state.run && scanMode === 'check';
+  $('shutter-text').textContent = camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : camState === 'rest' ? 'Включить камеру' : 'Открыть камеру';
+  // the key for the box, above the shutter; a line under it runs out with its time
   const box = !!boxFor && camState === 'live';
-  $('shutter-text').textContent = box ? `Снять пачку №${boxFor.no}` : camState === 'live' ? (check ? 'Проверить этикетку' : 'Снять этикетку') : camState === 'rest' ? 'Включить камеру' : 'Открыть камеру';
-  const shutter = $('shutter');
-  // the key wears another look while it takes the box, and a line under it runs out with the moment
-  if (shutter.classList.contains('box') !== box) {
-    shutter.classList.toggle('box', box);
-    if (box) {
-      shutter.style.animation = 'none';
-      void shutter.offsetWidth;
-      shutter.style.animation = '';
-    }
+  const boxBtn = $('box-btn');
+  boxBtn.hidden = !box;
+  $('screen-scan').classList.toggle('boxing', box);
+  if (box && boxBtn.dataset.no !== String(boxFor.no)) {
+    boxBtn.dataset.no = String(boxFor.no);
+    fill(boxBtn, icon('camera', 26), h('span', null, `Сфоткать пачку №${boxFor.no}`));
+  }
+  if (box && !boxBtn.classList.contains('on')) {
+    void boxBtn.offsetWidth;
+    boxBtn.classList.add('on');
+  }
+  if (!box) {
+    boxBtn.classList.remove('on');
+    delete boxBtn.dataset.no;
   }
   const chip = $('engine-chip');
   const claude = aiOn() && !aiResting();
@@ -5128,6 +5139,7 @@ function bind() {
     if (go) go();
   });
   $('shutter').addEventListener('click', shoot);
+  $('box-btn').addEventListener('click', shootBox);
   $('torch-btn').addEventListener('click', toggleTorch);
   $('type-btn').addEventListener('click', () => openFix(null));
   $('find-btn').addEventListener('click', openFind);

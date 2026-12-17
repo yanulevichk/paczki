@@ -1301,10 +1301,15 @@ ol.steps { margin: 0 0 14px; padding-left: 22px; display: grid; gap: 8px; line-h
 .lfirm:active { filter: brightness(0.95); }
 /* a house off the run while leading: the address alone, across the label */
 .l-top.solo { grid-template-columns: 1fr; }
-/* the key takes the box for a moment after a label: white, and a line under it that runs out */
-.shutter.box { position: relative; overflow: hidden; background: #ffffff; color: #15171a; box-shadow: inset 0 0 0 3px #15171a; }
-.shutter.box::after { content: ''; position: absolute; left: 0; bottom: 0; height: 5px; width: 100%; background: #15171a; transform-origin: left; animation: box-left 10s linear forwards; }
+/* after a label, a key of its own for the box, above the shutter: white, and a line under it that runs out */
+.box-btn { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 58px; border: 0; border-radius: 14px; background: #ffffff; color: #15171a; box-shadow: inset 0 0 0 3px #15171a; font: 700 19px/1 var(--font); animation: stamp 0.18s ease-out; }
+.box-btn[hidden] { display: none; }
+.box-btn::after { content: ''; position: absolute; left: 0; bottom: 0; height: 5px; width: 100%; background: #15171a; transform-origin: left; transform: scaleX(1); }
+.box-btn.on::after { animation: box-left 25s linear forwards; }
+.box-btn:active { filter: brightness(0.92); }
 @keyframes box-left { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+/* the stamp over the camera makes room for it */
+.boxing .stamp { bottom: calc(var(--under-bar) + 318px); }
 /* the day being written: a small red mark by the head of the run, a quiet line under the report */
 .rec-dot { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 0; border-radius: 16px; background: var(--bad-soft); color: var(--bad); font: 600 14px/1 var(--font); }
 .rec-dot::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--bad-fill); animation: rec-blink 1.6s ease-in-out infinite; }
