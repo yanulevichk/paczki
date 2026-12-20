@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 34;
+const VERSION = 35;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -363,7 +363,7 @@ function sideText(p) {
   if (db.sorting) return p.zone ? zoneTitle(p.zone) : 'Ни в один район';
   if (side === 'home') return db.home.length > 1 && p.zone ? `Район ${db.numOf(p.zone)}` : 'Твой район';
   if (side === 'edge') return 'У границы района';
-  return side === 'mate' ? `Не твой: район ${db.numOf(p.zone)}` : 'Не твой район';
+  return side === 'mate' ? `Это ${db.numOf(p.zone)}` : 'Не наша';
 }
 /** The colour of the emblem: a parcel of the other district is as little the courier's as one from across the town. */
 const sideTone = (p) => ({ home: 'home', edge: 'edge', mate: 'away', away: 'away' })[sideOf(p)];
@@ -2108,10 +2108,10 @@ function foreign(job, why) {
   job.why = why;
   job.title = job.guess || `Индекс ${(job.read && job.read.postcode) || 'не твой'}`;
   job.note = {
-    blind: 'Не из твоего района. Адрес не разобрал',
-    offline: 'Не из твоего района. Метку поставлю, когда появится связь',
-    miss: 'Не из твоего района. Не нашёл, где это',
-    many: 'Не из твоего района. Таких адресов несколько',
+    blind: 'Не наша. Адрес не разобрал',
+    offline: 'Не из наших районов. Метку поставлю, когда появится связь',
+    miss: 'Не наша. Не нашёл, где это',
+    many: 'Не из наших районов. Таких адресов несколько',
     home: 'Индекс твой, а такого дома не нашёл. Проверь адрес',
     doubt: 'Индекс твой, а дом вне района. Проверь адрес',
   }[why];
@@ -2140,6 +2140,18 @@ function accept(job, spot, note = '') {
     job.spot = spot;
     signal('ask');
     showStamp('edge', 'Уже снята', label(twin), { icon: 'map', go: () => showParcel(twin) }, twin.no);
+    return;
+  }
+  // a courier's van takes his own parcels: one of another district, or of none, is said in a word and not taken
+  const side = sideAt(spot.lat, spot.lon, !!spot.rough);
+  // (a postcode of ours on a far house may be a misread address: that one is taken, flagged for a look)
+  if (!db.sorting && side.far && !job.forced && !job.check) {
+    job.state = 'other';
+    job.spot = spot;
+    job.title = side.zone ? `Это ${db.numOf(side.zone)}` : 'Не наша';
+    job.note = place({ s: spot.s, n: spot.n }) + (side.zone ? ', не твой район' : ', ни один из наших районов');
+    signal('leave');
+    showStamp('away', job.title, job.note);
     return;
   }
   const p = addParcel({ ...spot, code: job.code, sig: job.sig });
@@ -2439,7 +2451,7 @@ function renderFeed() {
 }
 
 function jobRow(job) {
-  const mark = job.state === 'ok' && job.far ? 'away' : { ok: 'check', take: 'check', ask: 'ask', dup: 'twice', fail: 'cross', foreign: 'away', leave: 'cross' }[job.state];
+  const mark = job.state === 'ok' && job.far ? 'away' : { ok: 'check', take: 'check', ask: 'ask', dup: 'twice', fail: 'cross', foreign: 'away', leave: 'cross', other: 'away' }[job.state];
   const button = (text, fn, strong) => h('button', { class: 'job-act' + (strong ? ' strong' : ''), type: 'button', onclick: fn }, text);
   let act = null;
   // a parcel that stands only about where its house is, or whose address is in doubt, can be set right
@@ -2448,6 +2460,7 @@ function jobRow(job) {
   else if (job.state === 'fail') act = button('Вписать', () => openFix(job), true);
   else if (job.state === 'foreign') act = button('Решить', () => openFix(job));
   else if (job.state === 'dup') act = button('Решить', () => openFix(job));
+  else if (job.state === 'other') act = button('Всё равно взять', () => { job.forced = true; accept(job, job.spot); commit(); });
   // A parcel that is on the map wears its emblem: its number on the colour of its side. A tap on it opens the map there.
   const p = job.state === 'ok' && job.parcelId ? state.parcels.find((x) => x.id === job.parcelId) || null : null;
   const side = p ? sideTone(p) : '';
@@ -2737,11 +2750,12 @@ function ensureMap() {
   osmTiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, crossOrigin: 'anonymous', className: 'osm-tiles' });
   // everything outside the district is dimmed, its outline is drawn in the colour of the run
   const world = [[85, -179], [85, 179], [-85, 179], [-85, -179]];
-  wash = L.polygon([world, ...db.rings], { stroke: false, fillOpacity: 0.55, interactive: false }).addTo(map);
+  // the courier sees his own district only: the rest is all but covered; the one who sorts sees them all
+  wash = L.polygon([world, ...db.rings], { stroke: false, fillOpacity: db.sorting ? 0.55 : 0.88, interactive: false }).addTo(map);
   // the district next door is drawn too, thinner and grey: a parcel for it is somebody else's, but it is good to see where
   const others = db.zones.filter((z) => !db.isHome(z.id));
   neighbours = L.polygon(others.map((z) => [z.polygon]), { weight: 2, fill: false, interactive: false, dashArray: '1 6', lineCap: 'round' });
-  if (others.length) neighbours.addTo(map);
+  if (others.length && db.sorting) neighbours.addTo(map);
   outline = L.polygon(db.rings.map((r) => [r]), { weight: 3, fill: false, interactive: false, dashArray: '2 7', lineCap: 'round' }).addTo(map);
   lineLayer = L.layerGroup().addTo(map);
   pinLayer = L.layerGroup().addTo(map);
