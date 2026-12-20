@@ -56,6 +56,13 @@ export const photos = {
       return '';
     }
   },
+  /** Forget the photo of one parcel. */
+  async drop(id) {
+    cache.delete(id);
+    try {
+      await run('readwrite', (s) => s.delete(id));
+    } catch {}
+  },
   /** Forget the photos of every parcel that is not among these ids. */
   async keep(ids) {
     const want = new Set(ids);

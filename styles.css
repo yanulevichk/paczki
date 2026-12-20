@@ -1330,3 +1330,25 @@ ol.steps { margin: 0 0 14px; padding-left: 22px; display: grid; gap: 8px; line-h
 /* under the way in: a quiet line to the other way */
 .auth-switch { margin: 14px 0 0; text-align: center; color: var(--ink-2); font-size: 15px; }
 .auth-switch .link { font-size: 15px; }
+
+/* the run list put in order by hand: a held row follows the finger, the others make room */
+.stops { position: relative; }
+.stops.sorting { user-select: none; -webkit-user-select: none; }
+.stops.sorting > li { transition: transform 0.15s ease; }
+.stops > li.dragging { transition: none; z-index: 5; position: relative; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); outline: 2px solid #ffd23f; border-radius: 14px; background: var(--bg, #15171a); }
+.stop { -webkit-touch-callout: none; }
+.stop-grip i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.stop-grip i { box-shadow: 10px 0 0 currentColor; }
+.stop-grip { display: grid; grid-template-columns: 15px; gap: 5px; align-content: center; justify-content: center; width: 44px; min-height: 56px; align-self: start; touch-action: none; cursor: grab; opacity: 0.55; }
+.stop:has(.stop-grip) { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+/* an open address needs the whole width for its keys: no grip while it is open */
+.stop:has(.stop-tap[aria-expanded="true"]) { grid-template-columns: 44px minmax(0, 1fr); }
+.stop:has(.stop-tap[aria-expanded="true"]) .stop-grip { display: none; }
+.redo { display: grid; gap: 8px; margin: 12px 16px; padding: 14px 16px; border-radius: 16px; background: rgba(255, 210, 63, 0.12); border: 1px solid rgba(255, 210, 63, 0.45); }
+.redo b { font-size: 17px; }
+.redo span { font-size: 14px; opacity: 0.85; line-height: 1.4; }
+.photo-none { display: grid; place-items: center; gap: 8px; min-height: 180px; border-radius: 14px; border: 2px dashed rgba(255, 255, 255, 0.2); opacity: 0.75; }
+.card-tags { justify-content: flex-start; }
+.place-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; max-height: 50vh; overflow: auto; }
+.place-key { min-height: 56px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.06); color: inherit; font: inherit; font-size: 22px; font-weight: 700; }
+.place-key.on { background: #ffd23f; color: #15171a; border-color: #ffd23f; }

@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 36;
+const VERSION = 37;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -649,25 +649,142 @@ function boxCell(p, after) {
   return h('button', { class: 'box-cell none', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 22), h('small', null, 'Фото посылки'));
 }
 
-/** The photo of a parcel large, with "Переснять" for a picture of the whole box. */
+/** The card of a parcel: its photo large, its marks, and what can be done with them. */
 function openPhoto(p, after) {
-  const img = h('img', { class: 'photo-big', alt: `Пачка №${p.no}` });
-  photos.get(p.id).then((url) => {
+  const again = () => openPhoto(p, after);
+  const img = p.ph ? h('img', { class: 'photo-big', alt: `Пачка №${p.no}` }) : h('div', { class: 'photo-none' }, icon('camera', 34), h('span', null, 'Фото ещё нет'));
+  if (p.ph) photos.get(p.id).then((url) => {
     if (url) img.src = url;
   });
+  const tags = tagText(p);
+  const drop = () => {
+    delete p.ph;
+    photos.drop(p.id);
+    store.save(state);
+    toast(`Фото пачки №${p.no} удалено`);
+    again();
+    if (after) after();
+  };
   openSheet({
     title: `Пачка №${p.no}`,
     body: [
       h('p', { class: 'hint' }, label(p) + (p.apt ? `, кв. ${p.apt}` : '')),
       img,
       h('div', { class: 'row' },
-        h('button', { class: 'btn', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 20), p.ph === 2 ? 'Переснять' : 'Сфоткать посылку'),
+        h('button', { class: 'btn' + (p.ph ? '' : ' primary'), type: 'button', onclick: () => retakePhoto(p, () => { again(); if (after) after(); }) }, icon('camera', 20), p.ph ? 'Переснять' : 'Сфоткать посылку'),
+        p.ph ? h('button', { class: 'btn', type: 'button', onclick: drop }, icon('cross', 20), 'Удалить') : null),
+      h('button', { class: 'btn wide card-tags', type: 'button', onclick: () => openTags(p, () => { again(); if (after) after(); }) }, icon('tag', 20), tags ? `Метки: ${tags}` : 'Поставить метки'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); showParcel(p); } }, icon('map', 20), 'На карте'),
         h('button', { class: 'btn primary', type: 'button', onclick: closeSheet }, 'Закрыть')),
       h('p', { class: 'hint' }, 'Фото хранится только в этом телефоне и удаляется, когда рейс закрыт.'),
     ],
   });
 }
 
+/** "На место…": a large key per number the stop can have in the run, easy to hit in gloves. */
+function askPlace(s, before, count) {
+  const lo = before + 1;
+  const keys = [];
+  for (let n = lo; n <= before + count; n++) {
+    keys.push(h('button', { class: 'place-key' + (n === s.no ? ' on' : ''), type: 'button', disabled: n === s.no, onclick: () => {
+      closeSheet();
+      moveStop(s.key, n - lo, false);
+      toast(`${place(s)} теперь №${n}`, 'good');
+    } }, String(n)));
+  }
+  openSheet({
+    title: 'На какое место',
+    body: [
+      h('p', { class: 'hint' }, `${place(s)}. Сейчас №${s.no}. Нажми номер, на который поставить.`),
+      h('div', { class: 'place-keys' }, ...keys),
+    ],
+  });
+}
+/**
+ * A list whose rows are put in order by hand: a row held for a moment (or taken by its grip) follows the
+ * finger, the others make room, and where it is let go is its new place. `moved(key, index)` is told.
+ */
+function dragList(ol, moved) {
+  const HOLD = 420;
+  let timer = 0, row = null, startY = 0, startX = 0, rows = [], from = 0, to = 0, live = false, swallow = false;
+  const stopTouch = (e) => {
+    if (live) e.preventDefault();
+  };
+  const begin = () => {
+    live = true;
+    rows = [...ol.children].filter((li) => li.dataset.key);
+    from = to = rows.indexOf(row);
+    row.classList.add('dragging');
+    ol.classList.add('sorting');
+    if (navigator.vibrate) navigator.vibrate(30);
+    document.addEventListener('touchmove', stopTouch, { passive: false });
+  };
+  const end = (drop) => {
+    clearTimeout(timer);
+    document.removeEventListener('touchmove', stopTouch);
+    if (!row) return;
+    const was = row;
+    row = null;
+    if (!live) return;
+    live = false;
+    swallow = true;
+    setTimeout(() => (swallow = false), 400);
+    for (const li of rows) li.style.transform = '';
+    was.classList.remove('dragging');
+    ol.classList.remove('sorting');
+    if (drop && to !== from) moved(was.dataset.key, to);
+  };
+  ol.addEventListener('contextmenu', (e) => {
+    if (live || timer) e.preventDefault();
+  });
+  ol.addEventListener('pointerdown', (e) => {
+    const li = e.target.closest('li[data-key]');
+    if (!li || e.button > 0 || e.target.closest('input, textarea')) return;
+    row = li;
+    startY = e.clientY;
+    startX = e.clientX;
+    if (e.target.closest('.stop-grip')) {
+      e.preventDefault();
+      begin();
+    } else timer = setTimeout(() => { timer = 0; if (row) begin(); }, HOLD);
+    try {
+      ol.setPointerCapture(e.pointerId);
+    } catch {}
+  });
+  ol.addEventListener('pointermove', (e) => {
+    if (!row) return;
+    const dy = e.clientY - startY;
+    if (!live) {
+      // the finger went off to scroll the list: it was not a hold
+      if (Math.abs(dy) > 10 || Math.abs(e.clientX - startX) > 10) end(false);
+      return;
+    }
+    row.style.transform = `translateY(${dy}px)`;
+    const mid = row.getBoundingClientRect().top + row.offsetHeight / 2 - 0;
+    const hgt = row.offsetHeight + 8;
+    to = from;
+    rows.forEach((li, i) => {
+      if (li === row) return;
+      const r = li.getBoundingClientRect();
+      const c = r.top - (parseFloat(li.style.transform.slice(11)) || 0) + r.height / 2;
+      if (i > from && mid > c) to = Math.max(to, i);
+      if (i < from && mid < c) to = Math.min(to, i);
+    });
+    rows.forEach((li, i) => {
+      if (li === row) return;
+      li.style.transform = i > from && i <= to ? `translateY(${-hgt}px)` : i < from && i >= to ? `translateY(${hgt}px)` : '';
+    });
+  });
+  ol.addEventListener('pointerup', () => end(true));
+  ol.addEventListener('pointercancel', () => end(false));
+  ol.addEventListener('click', (e) => {
+    if (!swallow) return;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+  return ol;
+}
 /** The phone's camera takes the parcel anew; the picture replaces the frame of its label. */
 function retakePhoto(p, after) {
   if (!p) return;
@@ -832,6 +949,7 @@ function retryLater(key, why, note) {
   todo.push(key);
   const fixed = state.run.fixed || 0;
   applyOrder(todo, { line: null, road: false, fixed: at < fixed ? fixed - 1 : fixed });
+  state.run.redo = true;
   const leading = nav && nav.key === key;
   const next = runStops().find((s) => !s.done) || null;
   if (leading && next) nav.key = next.key;
@@ -2520,7 +2638,10 @@ function settled(job, p, note = '') {
   // on the scan screen the stamp has said it already
   if (moved || tab !== 'scan') toast((moved ? `Пачка ${p.no} теперь тут: ` : 'Добавил: ') + label(p) + (p.far ? `. Пачка ${NOT_OURS}.` : '') + (p.rough ? ' Метка примерная.' : ''), 'good');
   // a stop of the run that has moved: the road is drawn anew, the order of the stops stays
-  if (moved && p.st === 'run') reroute({ keep: true });
+  if (moved && p.st === 'run') {
+    state.run.redo = true;
+    reroute({ keep: true });
+  }
 }
 
 /** The feed row of a parcel that is on the map, made anew when the feed has let go of it: the way to set its address right. */
@@ -3187,48 +3308,13 @@ function renderPanel() {
     fill(panel, h('p', { class: 'lead' }, 'На карте пока пусто. Сними этикетки, и пачки появятся здесь.'), h('button', { class: 'btn primary wide', type: 'button', onclick: () => setTab('scan') }, 'Снимать этикетки'));
     return;
   }
-  // The number can be typed or stepped by fives. It is updated in place: rebuilding the panel here would
-  // swallow the tap on "Подобрать ближайшие" that follows right after typing.
-  const forms = ['пачку', 'пачки', 'пачек'];
-  const input = h('input', { class: 'want', type: 'number', inputmode: 'numeric', min: '1', max: '999', value: String(state.settings.want), 'aria-label': 'Сколько пачек взять' });
-  const word = h('span', { class: 'take-word' }, plural(state.settings.want, forms));
-  const set = (v) => {
-    const n = clampWant(v);
-    state.settings.want = n;
-    store.save(state);
-    input.value = String(n);
-    word.textContent = plural(n, forms);
-  };
-  input.addEventListener('focus', () => input.select());
-  input.addEventListener('input', () => {
-    if (input.value !== '') word.textContent = plural(clampWant(input.value), forms);
-  });
-  input.addEventListener('change', () => set(input.value));
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') input.blur();
-  });
+  // the courier takes all of his own: the route is made of them; the one who sorts only looks
   const mine = db.sorting ? 0 : ownPool().length;
   fill(panel,
-    // the courier usually takes all of his own at once; a part of the heap is the second way
-    mine ? h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 20), `Взять все мои: ${mine}`) : null,
-    h(
-      'div',
-      { class: 'take' },
-      h('span', { class: 'take-word' }, 'Взять'),
-      h(
-        'div',
-        { class: 'stepper' },
-        h('button', { class: 'step', type: 'button', 'aria-label': 'На пять меньше', onclick: () => set((Math.ceil(state.settings.want / 5) - 1) * 5) }, '−'),
-        input,
-        h('button', { class: 'step', type: 'button', 'aria-label': 'На пять больше', onclick: () => set((Math.floor(state.settings.want / 5) + 1) * 5) }, '+'),
-      ),
-      word,
-    ),
-    h('button', { class: 'btn wide ' + (mine ? 'light' : 'primary'), type: 'button', onclick: () => startPick() }, 'Подобрать ближайшие'),
+    mine ? h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 20), `Построить маршрут: ${packs(mine)}`) : null,
     h('p', { class: 'hint' }, `В куче ${packs(pool.length)} на ${onAddrs(groupStops(pool).length)}. Нажми на пачку или дом, чтобы увидеть адрес.`),
   );
 }
-
 /** One more parcel for the house that is picked on the map: no photo, no typing. */
 function addAtFound() {
   const { street, num, lat, lon } = found;
@@ -3381,9 +3467,8 @@ function openStop(key) {
   if (stop.num) body.push(noteChip(stop, () => openStop(key)) || h('button', { class: 'link', type: 'button', onclick: () => openNote(stop, () => openStop(key)) }, 'Заметка к дому'));
   if (inRun) {
     body.push(h('div', { class: 'row' }, inRun.done ? navLink(stop) : leadBtn(stop), inRun.done ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); deliver(key, false); } }, 'Вернуть в рейс') : h('button', { class: 'btn primary', type: 'button', onclick: () => { closeSheet(); deliver(key, true); } }, 'Отдал')));
-  } else if (!state.run) {
-    body.push(h('button', { class: 'btn primary wide', type: 'button', onclick: () => { closeSheet(); startPick([stop.lat, stop.lon]); } }, `Собрать ${packs(state.settings.want)} вокруг этого адреса`));
   }
+
   openSheet({ title: place(stop), body });
 }
 
@@ -3515,7 +3600,7 @@ async function reroute({ from = null, keep = false } = {}) {
  * The courier puts a stop where he wants it among those still to do: `to` counts from 0, the next stop.
  * Everything up to it becomes his own order; the stops after it are worked out again to follow on.
  */
-function moveStop(key, to) {
+function moveStop(key, to, open = true) {
   if (!state.run) return;
   const todo = runStops().filter((s) => !s.done).map((s) => s.key);
   const from = todo.indexOf(key);
@@ -3526,8 +3611,9 @@ function moveStop(key, to) {
   // a stop brought in among those already put by hand pushes them down, and they stay his
   const was = state.run.fixed || 0;
   const fixed = Math.min(Math.max(to + 1, was + (from >= was && to < was ? 1 : 0)), todo.length);
-  expanded = key;
+  expanded = open ? key : '';
   applyOrder(todo, { line: null, road: false, fixed });
+  state.run.redo = true; // the order is his now: the app offers to work it all out again
   commit();
   reroute();
 }
@@ -3535,10 +3621,10 @@ function moveStop(key, to) {
 /** Let go of the courier's own order: the whole run is worked out again. */
 function freeOrder() {
   if (!state.run) return;
-  state.run = { ...state.run, fixed: 0 };
+  state.run = { ...state.run, fixed: 0, redo: false };
   commit();
   reroute();
-  toast('Порядок посчитан заново для всех адресов', 'good');
+  toast('Маршрут оптимизирован заново для всех адресов', 'good');
 }
 
 // ---------- the heap sorted into piles: the order of each district from the depot ----------
@@ -4255,20 +4341,19 @@ function renderRun() {
     fill(box,
       h('div', { class: 'run-head' },
         h('div', { class: 'run-top' }, h('h1', null, 'Мои пачки'), h('span', { class: 'run-count' }, `${packs(own.length)}, ${addrs(groupStops(own).length)}`)),
-        h('p', { class: 'lead' }, 'Проверь адреса. Справа у каждой пачки — «Фото посылки»: нажми и сфоткай её целиком, чтобы у двери сразу узнать.'),
+        h('p', { class: 'lead' }, 'Нажми на пачку: фото, метки, место на карте. Справа — «Фото посылки», чтобы у двери сразу её узнать.'),
         h('p', { class: 'hint' }, `Посылки сфотканы: ${boxed} из ${own.length}` + (aliens ? `. Не из твоего района: ${packs(aliens)}, они на карте.` : '.')),
       ),
       h('ol', { class: 'load-list pool-list', 'aria-label': 'Мои пачки' }, ...own.map((p) =>
         h('li', { class: 'load-row' },
           h('span', { class: 'load-no' }, String(p.no)),
-          h('button', { class: 'load-text pool-tap', type: 'button', onclick: () => showParcel(p) },
+          h('button', { class: 'load-text pool-tap', type: 'button', onclick: () => openPhoto(p, () => renderRun()) },
             h('b', null, label(p)),
-            h('small', null, `пачка №${p.no}` + (p.rough ? ' · ' + roughText(p) : ''))),
+            h('small', null, `пачка №${p.no}` + (p.rough ? ' · ' + roughText(p) : '') + (tagText(p) ? ' · ' + tagText(p) : ''))),
           boxCell(p, () => renderRun()),
         ))),
       h('div', { class: 'go-dock' },
-        h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 22), `Построить маршрут: ${packs(own.length)}`),
-        h('button', { class: 'link', type: 'button', onclick: () => setTab('map') }, 'Взять только часть — на карте')),
+        h('button', { class: 'btn go wide', type: 'button', onclick: takeAll }, icon('route', 22), `Построить маршрут: ${packs(own.length)}`)),
     );
     return;
   }
@@ -4280,7 +4365,7 @@ function renderRun() {
         { class: 'empty' },
         h('div', { class: 'empty-art' }, icon('route', 38)),
         h('h1', null, 'Рейса пока нет'),
-        h('p', { class: 'lead' }, n ? `В куче ${packs(n)}. На карте выбери, сколько взять, и приложение соберёт те, что лежат ближе всего друг к другу.` : 'Сначала сними этикетки пачек. Потом на карте выбери, сколько взять, и приложение соберёт самые близкие друг к другу.'),
+        h('p', { class: 'lead' }, n ? `В куче ${packs(n)}, но ни одной из твоего района. Они на карте.` : 'Сними этикетки своих пачек на погрузке. Потом здесь будет их список и кнопка «Построить маршрут».'),
         h('button', { class: 'btn primary wide', type: 'button', onclick: () => setTab(n ? 'map' : 'scan') }, n ? 'Открыть карту' : 'Снимать этикетки'),
         dayLog().runs.length ? h('button', { class: 'btn wide', type: 'button', onclick: openReport }, icon('list', 20), `Отчёт за день (рейсов: ${dayLog().runs.length})`) : null,
       ),
@@ -4351,11 +4436,12 @@ function renderRun() {
           h('button', { class: 'tool', type: 'button', disabled: !fixed || at < fixed, onclick: () => moveStop(s.key, fixed) }, icon('down', 18), fixed ? `За моими, №${NB}${done.length + fixed + 1}` : 'За моими'),
           h('button', { class: 'tool', type: 'button', disabled: at <= 0, onclick: () => moveStop(s.key, at - 1) }, icon('up', 18), 'Выше'),
           h('button', { class: 'tool', type: 'button', disabled: at >= todo.length - 1, onclick: () => moveStop(s.key, at + 1) }, icon('down', 18), 'Ниже'),
+          h('button', { class: 'tool', type: 'button', disabled: todo.length < 2, onclick: () => askPlace(s, done.length, todo.length) }, icon('list', 18), 'На место…'),
         ));
       }
     }
     const mine = !s.done && at >= 0 && at < fixed;
-    return h('li', { class: 'stop' + (s.done ? ' done' : '') + (s.failed ? ' failed' : '') + (mine ? ' mine' : '') }, h('div', { class: 'stop-no' }, s.failed ? icon('cross', 22) : s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main));
+    return h('li', { class: 'stop' + (s.done ? ' done' : '') + (s.failed ? ' failed' : '') + (mine ? ' mine' : ''), 'data-key': s.key }, h('div', { class: 'stop-no' }, s.failed ? icon('cross', 22) : s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main), s.done ? null : h('span', { class: 'stop-grip', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')));
   };
   const tool = (ico, text, fn) => h('button', { class: 'tool', type: 'button', onclick: fn }, icon(ico, 18), text);
   const share = stops.length ? Math.round((done.length / stops.length) * 100) : 0;
@@ -4389,14 +4475,23 @@ function renderRun() {
       h('p', { class: 'hint' }, todo.length ? `Осталось ${addrs(todo.length)}, ${packs(left)}.${way}` : `Отдано ${packs(runParcels().length)} на ${onAddrs(done.length)}.`),
       todo.length ? null : h('button', { class: 'btn go wide', type: 'button', onclick: finishRun }, 'Завершить рейс'),
     ),
+    // the order was changed by hand: the app offers to work the whole run out again, or to keep it so
+    state.run.redo && todo.length > 2
+      ? h('section', { class: 'redo', role: 'status' },
+        h('b', null, 'Порядок изменился'),
+        h('span', null, 'Оптимизировать маршрут? Приложение заново посчитает самый короткий объезд всех адресов, твои перестановки пропадут.'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn primary', type: 'button', onclick: freeOrder }, icon('route', 20), 'Оптимизировать'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { state.run.redo = false; commit(); } }, 'Оставить мой')))
+      : null,
     // the next stop first, where the eye lands: the rest of the tools come after it
     todo.length ? hero(todo[0]) : null,
     todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); }), tool('box', 'Погрузка', () => openSheet({ title: 'Погрузка', body: [h('p', { class: 'hint' }, 'Сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'), loadList(todo)] }))) : null,
     fixed && todo.length > 1
       ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
       : null,
-    todo.length > 1 ? h('ol', { class: 'stops' }, todo.slice(1).map(item)) : null,
-    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: открой адрес и нажми «Следующим».') : null,
+    todo.length > 1 ? dragList(h('ol', { class: 'stops' }, todo.slice(1).map(item)), (key, i) => moveStop(key, i + 1, false)) : null,
+    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: удерживай адрес и тащи вверх или вниз. Или открой адрес и нажми «На место…».') : null,
     done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
     done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
     h('div', { class: 'run-foot' },
