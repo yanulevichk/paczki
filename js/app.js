@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 42;
+const VERSION = 43;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -5051,7 +5051,8 @@ const ROLE_NAME = { courier: 'курьер', sorter: 'сортировщик', a
 function zonesOf(p) {
   const all = db.zones.map((z) => z.id);
   const own = (p.zones || []).filter((id) => all.includes(id));
-  if (p.role === 'sorter' || (p.role === 'admin' && !own.length)) return all;
+  // the manager sees every district, and a scan tells him whose pile each parcel goes to
+  if (p.role === 'sorter' || p.role === 'admin') return all;
   return own;
 }
 
@@ -5073,7 +5074,7 @@ function applyProfile(p, quiet = false) {
   }
   const ids = p.status === 'ok' ? zonesOf(p) : [];
   if (!ids.length) {
-    openWait('Ждём подтверждения', `${p.name || p.login}, твой вход создан. Управляющий увидит тебя в кабинете, подтвердит и даст район. Потом нажми «Проверить».`);
+    openWait('Ждём подтверждения', `${p.name || p.login}, готово. Подожди, пока управляющий подтвердит. Приложение откроется само.`, true);
     return;
   }
   const same = Array.isArray(state.settings.home) && ids.length === state.settings.home.length && ids.every((id) => state.settings.home.includes(id));
@@ -5095,7 +5096,7 @@ async function checkAccess() {
   const got = await cloud.profile();
   if (got.error) return; // no signal or the base asleep: the phone goes on with what it knew
   const p = got.profile;
-  const changed = !p || p.status !== profile.status || p.role !== profile.role || (p.zones || []).join() !== (profile.zones || []).join();
+  const changed = !p || p.status !== profile.status || p.role !== profile.role || (p.zones || []).join() !== (profile.zones || []).join() || (p.status === 'ok' && zonesOf(p).join() !== (state.settings.home || []).join());
   if (changed) applyProfile(p, true);
 }
 
@@ -5110,25 +5111,41 @@ async function logOut() {
 }
 
 /** Waiting for the manager, or let out: one window with "Проверить" and "Выйти". */
-function openWait(title, text) {
-  const said = h('p', { class: 'hint', role: 'status' });
-  const again = h('button', { class: 'btn go wide', type: 'button' }, 'Проверить');
-  again.onclick = async () => {
-    again.disabled = true;
-    said.textContent = 'Спрашиваю управляющего';
+let waitTimer = 0;
+
+function openWait(title, text, waiting = false) {
+  const said = h('p', { class: 'hint', role: 'status' }, waiting ? 'Проверяю сам каждые 10 секунд.' : '');
+  const again = h('button', { class: waiting ? 'btn light wide' : 'btn go wide', type: 'button' }, 'Проверить');
+  let asking = false;
+  const ask = async (quiet) => {
+    if (asking) return;
+    asking = true;
+    if (!quiet) {
+      again.disabled = true;
+      said.textContent = 'Спрашиваю управляющего';
+    }
     const got = await cloud.profile();
+    asking = false;
     again.disabled = false;
     if (got.error) {
-      said.textContent = got.error;
+      if (!quiet) said.textContent = got.error;
       return;
     }
     const p = got.profile;
     if (p && p.status === 'ok' && zonesOf(p).length) {
+      clearInterval(waitTimer);
+      toast('Управляющий подтвердил. Можно работать.');
       applyProfile(p);
       return;
     }
-    said.textContent = p && p.status === 'off' ? 'Доступ всё ещё выключен.' : 'Пока не подтвердил. Попробуй чуть позже.';
+    if (!quiet) said.textContent = p && p.status === 'off' ? 'Доступ всё ещё выключен.' : 'Пока не подтвердил. Приложение откроется само, как только подтвердит.';
   };
+  again.onclick = () => ask(false);
+  clearInterval(waitTimer);
+  // the manager's tap reaches the phone by itself: asked every 10 seconds while this window is up
+  waitTimer = setInterval(() => {
+    if (!document.hidden && navigator.onLine !== false) ask(true);
+  }, 10000);
   entering = true;
   if (sheetOpen()) closeSheet();
   entering = false;
@@ -5138,10 +5155,11 @@ function openWait(title, text) {
       h('p', { class: 'lead' }, text),
       said,
       again,
-      h('button', { class: 'btn light wide', type: 'button', onclick: () => { entering = true; closeSheet(); entering = false; logOut(); } }, 'Выйти'),
+      h('button', { class: 'btn light wide', type: 'button', onclick: () => { clearInterval(waitTimer); entering = true; closeSheet(); entering = false; logOut(); } }, 'Выйти'),
     ],
     closed: () => {
-      if (!loggedIn() && !entering) setTimeout(() => openWait(title, text), 250);
+      if (!loggedIn() && !entering && profile) setTimeout(() => openWait(title, text, waiting), 250);
+      else if (loggedIn() || !profile) clearInterval(waitTimer);
     },
   });
 }
@@ -5580,7 +5598,7 @@ async function boot() {
   if (!loggedIn()) {
     if (profile) applyProfile(profile);
     else askHome();
-  }
+  } else if (profile) applyProfile(profile, true); // the districts the profile gives may have changed with a new build
   checkAccess();
   // the manager's office sees how the run goes: every three minutes while there is one
   setInterval(() => {

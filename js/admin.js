@@ -13,6 +13,8 @@ let tab = 'people';
 let liveSub = null;
 let map = null;
 let marks = null;
+let peopleNote = null; // the last word of the People tab, kept over its redraws
+let peopleTimer = 0;
 
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' }); // YYYY-MM-DD
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Warsaw' });
@@ -114,6 +116,9 @@ function show() {
     liveSub = null;
   }
   map = null;
+  clearInterval(peopleTimer);
+  // a new person appears by himself: the list is asked again while the tab is open
+  if (tab === 'people') peopleTimer = setInterval(refreshPeople, 15000);
   ({ people: peopleTab, live: liveTab, day: dayTab, find: findTab })[tab](body);
 }
 
@@ -122,21 +127,50 @@ async function reloadPeople() {
   show();
 }
 
+async function refreshPeople() {
+  // not while a district is being chosen or a role picked
+  if (document.hidden || root.querySelector('.acts .ask') || (document.activeElement && document.activeElement.tagName === 'SELECT')) return;
+  try {
+    const fresh = await cloud.people();
+    if (JSON.stringify(fresh) === JSON.stringify(people)) return;
+    people = fresh;
+    show();
+  } catch {}
+}
+
 function peopleTab(body) {
   const order = { wait: 0, ok: 1, off: 2 };
   const list = people.slice().sort((a, b) => order[a.status] - order[b.status] || (a.name || a.login).localeCompare(b.name || b.login, 'ru'));
-  const said = h('p', { class: 'hint', role: 'status' });
+  const said = h('p', { class: peopleNote && peopleNote.bad ? 'hint bad' : 'hint', role: 'status' }, peopleNote ? peopleNote.text : '');
+  const note = (text, bad = false) => {
+    peopleNote = { text, bad };
+    said.className = bad ? 'hint bad' : 'hint';
+    said.textContent = text;
+  };
   const save = async (p, patch, what) => {
-    said.className = 'hint';
-    said.textContent = 'Сохраняю';
+    note('Сохраняю');
     try {
       await cloud.setPerson(p.user_id, patch);
       Object.assign(p, patch);
-      said.textContent = `${p.name || p.login}: ${what}. Телефон подхватит при следующей проверке (до 10 минут) или после «Проверить».`;
+      note(patch.status === 'ok' ? `${p.name || p.login}: ${what}. У него приложение откроется само за несколько секунд.` : `${p.name || p.login}: ${what}.`);
+      return true;
     } catch (e) {
-      said.className = 'hint bad';
-      said.textContent = e.message;
+      note(e.message, true);
+      return false;
     }
+  };
+  // a courier is let in with a district: the tap on "Пустить" asks which one, the next tap lets him in
+  const letIn = (p, acts) => {
+    if (p.role === 'sorter' || p.role === 'admin' || (p.zones || []).length) {
+      save(p, { status: 'ok' }, 'пущен').then((ok) => ok && show());
+      return;
+    }
+    fill(acts,
+      h('span', { class: 'ask' }, 'Какой район?'),
+      ...zones.map((z) => h('button', { class: 'btn go', type: 'button', title: z.name || '', onclick: async () => {
+        if (await save(p, { zones: [z.id], status: 'ok' }, `пущен, район ${z.id}`)) show();
+      } }, z.id)),
+      h('button', { class: 'btn', type: 'button', onclick: () => show() }, 'Отмена'));
   };
   const row = (p) => {
     const role = h('select', { class: 'input', 'aria-label': `Роль: ${p.name || p.login}`, disabled: p.user_id === me.user_id },
@@ -152,15 +186,7 @@ function peopleTab(body) {
     }));
     const acts = h('div', { class: 'acts' });
     if (p.status === 'wait') {
-      acts.append(h('button', { class: 'btn go', type: 'button', onclick: async () => {
-        if (p.role !== 'sorter' && p.role !== 'admin' && !(p.zones || []).length) {
-          said.className = 'hint bad';
-          said.textContent = `Сначала отметь район для ${p.name || p.login}.`;
-          return;
-        }
-        await save(p, { status: 'ok' }, 'пущен');
-        show();
-      } }, 'Пустить'));
+      acts.append(h('button', { class: 'btn go', type: 'button', onclick: () => letIn(p, acts) }, 'Пустить'));
       acts.append(h('button', { class: 'btn danger', type: 'button', onclick: async () => { await save(p, { status: 'off' }, 'отказано'); show(); } }, 'Отказать'));
     } else if (p.user_id !== me.user_id) {
       acts.append(p.status === 'ok'
@@ -174,7 +200,7 @@ function peopleTab(body) {
   fill(body,
     h('section', { class: 'panel' },
       h('h2', null, 'Люди'),
-      h('p', { class: 'hint' }, 'Новый человек сам регистрируется в приложении (ссылка «Зарегистрироваться» под входом). Он появится здесь с пометкой «ждёт»: отметь его район и нажми «Пустить». Сортировщик видит все районы.'),
+      h('p', { class: 'hint' }, 'Новый человек сам регистрируется в приложении (ссылка «Зарегистрироваться» под входом). Он появится здесь сам, с пометкой «ждёт»: нажми «Пустить» и выбери район. Сортировщик и управляющий видят все районы.'),
       said,
       ...(list.length ? list.map(row) : [h('p', null, 'Пока никого.')]),
       h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: reloadPeople }, 'Обновить список'))));
