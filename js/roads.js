@@ -23,6 +23,7 @@ const WALK_DETOUR = 1.4; // walking is never a straight line
 // streets stand houses, yards and fences, and a straight line on the map is no way to walk.
 const WALK_SAME_STREET = 120;
 const WALK_OTHER_STREET = 50;
+const WALK_FROM_VAN = 250; // going on from door to door on foot, never further than this from the van
 const sameStreet = (a, b) => !!a.street && !!b.street && a.street.toLowerCase() === b.street.toLowerCase();
 const walkable = (a, b, d) => d <= (sameStreet(a, b) ? WALK_SAME_STREET : WALK_OTHER_STREET);
 /** Seconds lost when the house is on the left, by class of road: two-way streets, one-way streets. */
@@ -431,46 +432,70 @@ export class Roads {
   legs(plan, stops, start = null) {
     const out = [];
     const { spots, states } = plan;
-    let prev = null; // { spot, arc, point }
+    let prev = null; // where the van is: { spot, arc, point }
+    let last = null; // the door the courier was at last: after a walk the van stayed behind, he did not
     if (start) {
       const from = start.depot || start.here;
       prev = { point: from, spot: null, arc: -1, depot: !!start.depot };
     }
+    // the van's way from where it stands to the k-th stop of the order: { drive: seconds, path } (this.P is left
+    // set for drawing it)
+    const driveTo = (van, k) => {
+      const i = plan.order[k], st = states[k], sp = spots[i];
+      if (!sp || st.arc < 0) return { drive: Infinity, path: null };
+      let seeds;
+      if (van.spot && van.arc >= 0) {
+        seeds = [{ arc: van.arc, at: this.along(van.spot, van.arc), cost: 0 }];
+        const back = van.arc ^ 1;
+        if (this.ok[back]) seeds.push({ arc: back, at: this.along(van.spot, back), cost: this.uturnAt(van.spot) });
+      } else {
+        const at = { lat: van.point[0], lon: van.point[1] };
+        const s0 = van.depot ? null : this.snap(at.lat, at.lon);
+        seeds = s0 && s0.d < 60 ? this.arcsOf(s0).map((arc) => ({ arc, at: this.along(s0, arc), cost: 0 })) : this.entries(at).map(({ node, d: dd }) => ({ node, cost: (dd * 1.35) / 9 }));
+      }
+      this.search(seeds, new Set([st.arc]), null);
+      let drive = this.P[st.arc] + (this.time[st.arc] * this.along(sp, st.arc)) / this.len[sp.e];
+      let direct = null;
+      for (const s of seeds) if (s.arc === st.arc && this.along(sp, st.arc) >= s.at) {
+        const c = s.cost + (this.time[st.arc] * (this.along(sp, st.arc) - s.at)) / this.len[sp.e];
+        if (c <= drive) { drive = c; direct = s; }
+      }
+      return { drive, path: { seeds, direct } };
+    };
+    const metres = (a, b) => Math.hypot((b[1] - a[1]) * this.KX, (b[0] - a[0]) * this.KY);
+    /** May the courier walk from the door `from` to the k-th stop, the van standing at `van`? */
+    const onFoot = (van, from, k) => {
+      const s = stops[plan.order[k]], to = [s.lat, s.lon];
+      return !van.depot && walkable(from.stop || {}, s, metres(from.point, to)) && metres(van.point, to) <= WALK_FROM_VAN;
+    };
     plan.order.forEach((i, k) => {
       const st = states[k];
       const to = [stops[i].lat, stops[i].lon];
       const leg = { line: [], walk: false, meters: 0, seconds: 0, uturns: 0, ends: 0, left: 0, far: 0, farBusy: 0, farMain: 0 };
-      if (!prev) { prev = { point: to, spot: spots[i], arc: st.arc, stop: stops[i] }; out.push(null); return; }
-      const d = Math.hypot((to[1] - prev.point[1]) * this.KX, (to[0] - prev.point[0]) * this.KY);
-      const walk = (d * WALK_DETOUR) / WALK;
+      if (!prev) { prev = last = { point: to, spot: spots[i], arc: st.arc, stop: stops[i] }; out.push(null); return; }
+      const d = metres(prev.point, to);
       const sp = spots[i];
-      let drive = Infinity, path = null;
-      if (sp && st.arc >= 0) {
-        let seeds;
-        if (prev.spot && prev.arc >= 0) {
-          seeds = [{ arc: prev.arc, at: this.along(prev.spot, prev.arc), cost: 0 }];
-          const back = prev.arc ^ 1;
-          if (this.ok[back]) seeds.push({ arc: back, at: this.along(prev.spot, back), cost: this.uturnAt(prev.spot) });
-        } else {
-          const at = { lat: prev.point[0], lon: prev.point[1] };
-          const s0 = prev.depot ? null : this.snap(at.lat, at.lon);
-          seeds = s0 && s0.d < 60 ? this.arcsOf(s0).map((arc) => ({ arc, at: this.along(s0, arc), cost: 0 })) : this.entries(at).map(({ node, d: dd }) => ({ node, cost: (dd * 1.35) / 9 }));
-        }
-        this.search(seeds, new Set([st.arc]), null);
-        drive = this.P[st.arc] + (this.time[st.arc] * this.along(sp, st.arc)) / this.len[sp.e];
-        let direct = null;
-        for (const s of seeds) if (s.arc === st.arc && this.along(sp, st.arc) >= s.at) {
-          const c = s.cost + (this.time[st.arc] * (this.along(sp, st.arc) - s.at)) / this.len[sp.e];
-          if (c <= drive) { drive = c; direct = s; }
-        }
-        path = { seeds, direct };
+      let { drive, path } = driveTo(prev, k);
+      // on foot from the last door, as the order was worked out: the next house of the same street, or the one round
+      // the corner; the van waits where it stands
+      const from = last && !prev.depot ? last : prev;
+      const dl = metres(from.point, to);
+      const walkL = (dl * WALK_DETOUR) / WALK;
+      let foot = onFoot(prev, from, k) && walkL <= drive + PARK;
+      const here = { point: to, spot: sp, arc: st.arc, stop: stops[i] };
+      if (foot && k + 1 < plan.order.length && !onFoot(prev, here, k + 1)) {
+        // the walk ends here and the van drives on: from where it waited, or moved up to this house first, as is
+        // quicker (round a one-way block the van may be far behind the courier)
+        const stay = walkL + driveTo(prev, k + 1).drive;
+        const move = drive + PARK + driveTo(here, k + 1).drive;
+        if (move < stay) foot = false;
+        ({ drive, path } = driveTo(prev, k)); // the searches above moved this.P on
       }
-      if (!prev.depot && walkable(prev.stop || {}, stops[i], d) && walk <= drive + PARK) {
+      if (foot) {
         leg.walk = true;
-        leg.line = [prev.point, to];
-        leg.meters = d * WALK_DETOUR;
-        leg.seconds = walk;
-      } else if (path && drive < Infinity) {
+        leg.line = [from.point, to];
+        leg.meters = dl * WALK_DETOUR;
+        leg.seconds = walkL;      } else if (path && drive < Infinity) {
         leg.seconds = drive + PARK;
         this.trace(path, st.arc, sp, leg);
         const far = this.farSide(sp, st.arc);
@@ -491,8 +516,8 @@ export class Roads {
       }
       out.push(leg);
       // after walking the van stays where it was
-      if (!leg.walk) prev = { point: to, spot: sp, arc: st.arc, stop: stops[i] };
-      else if (!prev.spot) prev = { point: to, spot: sp, arc: st.arc, stop: stops[i] };
+      if (!leg.walk || !prev.spot) prev = here;
+      last = here;
     });
     return out;
   }
