@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 35;
+const VERSION = 36;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -617,7 +617,7 @@ function photoStrip(s, after) {
   const list = s.parcels.filter((p) => p.st !== 'done');
   if (!list.some((p) => p.ph)) {
     // no photo yet: one quiet key to take it, never in the way of "Отдал"
-    return h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(list[0], after) }, icon('camera', 18), list.length > 1 ? `Сфоткать коробку №${list[0].no}` : 'Сфоткать коробку');
+    return h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(list[0], after) }, icon('camera', 18), list.length > 1 ? `Сфоткать посылку №${list[0].no}` : 'Сфоткать посылку');
   }
   // a parcel with only the frame of its label gets one plain key for a photo of the box
   const bare = list.find((p) => p.ph !== 2);
@@ -631,11 +631,11 @@ function photoStrip(s, after) {
   }));
   if (!bare) return strip;
   return h('div', null, strip,
-    h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(bare, after) }, icon('camera', 18), list.length > 1 ? `Сфоткать коробку №${bare.no}` : 'Сфоткать коробку'));
+    h('button', { class: 'lphoto-add', type: 'button', onclick: () => retakePhoto(bare, after) }, icon('camera', 18), list.length > 1 ? `Сфоткать посылку №${bare.no}` : 'Сфоткать посылку'));
 }
 
 /**
- * The square "Фото коробки" at the end of a row of the parcel list and of the loading list. No photo of the box
+ * The square "Фото посылки" at the end of a row of the parcel list and of the loading list. No photo of the box
  * yet: a camera and the words, one tap opens the phone's camera. With one: the photo, a tap shows it large.
  */
 function boxCell(p, after) {
@@ -644,9 +644,9 @@ function boxCell(p, after) {
     photos.get(p.id).then((url) => {
       if (url) img.src = url;
     });
-    return h('button', { class: 'box-cell', type: 'button', 'aria-label': `Фото коробки №${p.no}`, onclick: () => openPhoto(p, after) }, img);
+    return h('button', { class: 'box-cell', type: 'button', 'aria-label': `Фото посылки №${p.no}`, onclick: () => openPhoto(p, after) }, img);
   }
-  return h('button', { class: 'box-cell none', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 22), h('small', null, 'Фото коробки'));
+  return h('button', { class: 'box-cell none', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 22), h('small', null, 'Фото посылки'));
 }
 
 /** The photo of a parcel large, with "Переснять" for a picture of the whole box. */
@@ -661,7 +661,7 @@ function openPhoto(p, after) {
       h('p', { class: 'hint' }, label(p) + (p.apt ? `, кв. ${p.apt}` : '')),
       img,
       h('div', { class: 'row' },
-        h('button', { class: 'btn', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 20), p.ph === 2 ? 'Переснять' : 'Сфоткать коробку'),
+        h('button', { class: 'btn', type: 'button', onclick: () => retakePhoto(p, after) }, icon('camera', 20), p.ph === 2 ? 'Переснять' : 'Сфоткать посылку'),
         h('button', { class: 'btn primary', type: 'button', onclick: closeSheet }, 'Закрыть')),
       h('p', { class: 'hint' }, 'Фото хранится только в этом телефоне и удаляется, когда рейс закрыт.'),
     ],
@@ -672,6 +672,14 @@ function openPhoto(p, after) {
 function retakePhoto(p, after) {
   if (!p) return;
   const input = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
+  // the camera closed with no photo: the scanner comes back all the same
+  const back = () => setTimeout(() => {
+    if (tab === 'scan' && !document.hidden) startCamera();
+  }, 600);
+  input.addEventListener('cancel', () => {
+    input.remove();
+    back();
+  });
   input.addEventListener('change', async () => {
     const file = input.files && input.files[0];
     input.remove();
@@ -688,7 +696,7 @@ function retakePhoto(p, after) {
       if (!ok) {
         delete p.ph;
         toast('Фото не сохранилось: в телефоне мало места', 'bad');
-      } else toast(`Фото коробки №${p.no} сохранено`, 'good');
+      } else toast(`Фото посылки №${p.no} сохранено`, 'good');
       store.save(state);
       closeSheet();
       if (after) after();
@@ -1419,15 +1427,13 @@ function shootBox() {
   liveSeen = Date.now();
   const p = state.parcels.find((x) => x.id === boxFor.id);
   boxEnd();
-  const canvas = p && grabFrame(1000, 1);
-  if (!canvas) return;
-  blink();
-  signal('shot');
-  // the frame a code was just read in must not be read again as a new label
-  taken = glance(canvas);
-  keepPhoto(p, canvas.toDataURL('image/jpeg', 0.72), 2);
-  store.save(state);
-  toast(`Фото коробки №${p.no} сохранено`, 'good');
+  if (!p) return;
+  // the phone's own camera takes the parcel, not the scanner: the scanner lets the camera go for it
+  stopCamera();
+  retakePhoto(p, () => {
+    render();
+    if (tab === 'scan') startCamera();
+  });
 }
 
 /** The finder blinks: a label has been taken. */
@@ -2365,7 +2371,7 @@ function renderFinder() {
   $('screen-scan').classList.toggle('boxing', box);
   if (box && boxBtn.dataset.no !== String(boxFor.no)) {
     boxBtn.dataset.no = String(boxFor.no);
-    fill(boxBtn, icon('camera', 26), h('span', null, `Сфоткать коробку №${boxFor.no}`));
+    fill(boxBtn, icon('camera', 26), h('span', null, `Сфоткать посылку №${boxFor.no}`));
   }
   if (box && !boxBtn.classList.contains('on')) {
     void boxBtn.offsetWidth;
@@ -2445,7 +2451,7 @@ function takeAll() {
 function renderFeed() {
   const feed = $('feed');
   feed.dataset.empty = state.settings.shoot !== false
-    ? (db.sorting ? 'Наведи камеру на этикетку: сниму сам и крупно напишу номер кучи.' : 'Наведи камеру на этикетку: сниму сам и скажу, твоя пачка или нет. Потом отойди на шаг и нажми белую «Сфоткать коробку».') + ' Не ловит — нажми кнопку.'
+    ? (db.sorting ? 'Наведи камеру на этикетку: сниму сам и крупно напишу номер кучи.' : 'Наведи камеру на этикетку: сниму сам и скажу, твоя пачка или нет. Потом нажми белую «Сфоткать посылку»: откроется обычная камера телефона.') + ' Не ловит — нажми кнопку.'
     : 'Наведи камеру на этикетку и нажми кнопку.';
   fill(feed, ...jobs.slice(0, 14).map(jobRow));
 }
@@ -2467,6 +2473,8 @@ function jobRow(job) {
   const whose = p ? sideText(p) : '';
   const toMap = p ? () => showParcel(p) : null;
   // a parcel in hand gets its marks right here: heavy, big, a word for the door
+  // the parcel in hand can be photographed from its line too, after the key above the shutter is gone
+  const shot = p && !db.sorting ? h('button', { class: 'job-act' + (p.ph === 2 ? ' on' : ''), type: 'button', 'aria-label': `Сфоткать посылку №${p.no}`, onclick: () => (p.ph === 2 ? openPhoto(p, render) : (stopCamera(), retakePhoto(p, () => { render(); if (tab === 'scan') startCamera(); }))) }, icon('camera', 18)) : null;
   const marks = p ? h('button', { class: 'job-act tagged' + (tagText(p) ? ' on' : ''), type: 'button', 'aria-label': `Метки пачки ${p.no}`, onclick: () => openTags(p) }, icon('tag', 18)) : null;
   return h(
     'div',
@@ -2481,7 +2489,7 @@ function jobRow(job) {
       p ? h('div', { class: 'job-note' }, h('span', { class: 'side ' + side }, whose), job.note ? ' ' + job.note : null) : job.note ? h('div', { class: 'job-note' }, job.note) : null,
       p ? tagChips(p) : null,
     ),
-    marks || act ? h('div', { class: 'job-acts' }, marks, act) : null,
+    shot || marks || act ? h('div', { class: 'job-acts' }, shot, marks, act) : null,
   );
 }
 
@@ -4247,8 +4255,8 @@ function renderRun() {
     fill(box,
       h('div', { class: 'run-head' },
         h('div', { class: 'run-top' }, h('h1', null, 'Мои пачки'), h('span', { class: 'run-count' }, `${packs(own.length)}, ${addrs(groupStops(own).length)}`)),
-        h('p', { class: 'lead' }, 'Проверь адреса. Справа у каждой пачки — «Фото коробки»: нажми и сфоткай коробку целиком, чтобы у двери сразу её узнать.'),
-        h('p', { class: 'hint' }, `Коробки сфотканы: ${boxed} из ${own.length}` + (aliens ? `. Не из твоего района: ${packs(aliens)}, они на карте.` : '.')),
+        h('p', { class: 'lead' }, 'Проверь адреса. Справа у каждой пачки — «Фото посылки»: нажми и сфоткай её целиком, чтобы у двери сразу узнать.'),
+        h('p', { class: 'hint' }, `Посылки сфотканы: ${boxed} из ${own.length}` + (aliens ? `. Не из твоего района: ${packs(aliens)}, они на карте.` : '.')),
       ),
       h('ol', { class: 'load-list pool-list', 'aria-label': 'Мои пачки' }, ...own.map((p) =>
         h('li', { class: 'load-row' },
@@ -4358,7 +4366,7 @@ function renderRun() {
     fill(box,
       h('div', { class: 'run-head' },
         h('div', { class: 'run-top' }, h('h1', null, 'Погрузка'), h('span', { class: 'run-count' }, `${packs(left)}, ${addrs(todo.length)}`)),
-        h('p', { class: 'lead' }, 'Клади по списку сверху вниз: первая — в глубину к кабине, последняя — у задней двери. Кладёшь пачку — нажми справа «Фото коробки» и сфоткай её целиком.'),
+        h('p', { class: 'lead' }, 'Клади по списку сверху вниз: первая — в глубину к кабине, последняя — у задней двери. Кладёшь пачку — нажми справа «Фото посылки» и сфоткай её целиком.'),
         routingHint(todo),
         h('button', { class: 'link', type: 'button', onclick: () => { state.run.load = false; commit(); } }, 'Показать рейс по адресам'),
       ),
