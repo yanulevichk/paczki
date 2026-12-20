@@ -4,7 +4,7 @@ import { AddressDb, fold, norm, parseHouse, STREET_PREFIX } from './addressdb.js
 import { resolveFields } from './matcher.js';
 import { parseAnyAddress, houseReadings, ownRows, choosePlace, ownStreet, nextDoors, sameStreet, nearStreet, plainStreet, tidyNum, tidyPostcode } from './away.js';
 import { readOnPhone } from './reader.js';
-import { groupStops, stopKey, pickClusters, optimizeOrder, matrixOf, pathLength } from './planner.js';
+import { groupStops, stopKey, pickClusters, optimizeOrder, optimizeAround, matrixOf, pathLength } from './planner.js';
 import { dist, bounds } from './geo.js';
 import { store } from './store.js';
 import { aiRead, checkModel, warmLocalOcr, costOf, MODELS, findFirm } from './ocr.js';
@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 39;
+const VERSION = 40;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -982,8 +982,9 @@ function retryLater(key, why, note) {
   }
   todo.splice(at, 1);
   todo.push(key);
-  const fixed = state.run.fixed || 0;
-  applyOrder(todo, { line: null, road: false, fixed: at < fixed ? fixed - 1 : fixed });
+  const pins = { ...(state.run.pins || {}) };
+  delete pins[key];
+  applyOrder(todo, { line: null, road: false, fixed: 0, pins });
   state.run.redo = true;
   const leading = nav && nav.key === key;
   const next = runStops().find((s) => !s.done) || null;
@@ -1268,6 +1269,10 @@ function rekey(p, before) {
   const keys = state.run.keys;
   const i = keys.indexOf(before);
   const stays = state.parcels.some((x) => x !== p && x.st !== 'pool' && keyOf(x) === before);
+  if (!stays && state.run.pins && before in state.run.pins) {
+    if (!(after in state.run.pins)) state.run.pins[after] = state.run.pins[before];
+    delete state.run.pins[before];
+  }
   if (keys.includes(after)) {
     if (i !== -1 && !stays) keys.splice(i, 1);
   } else if (i !== -1 && !stays) keys[i] = after;
@@ -3568,11 +3573,29 @@ function roadLine(graph, p, list, start) {
 const roadStop = (s) => ({ lat: s.lat, lon: s.lon, street: s.street || '' });
 
 /**
+ * The courier's nailed stops: { stop key: place in the whole run, from 0 }. Of the stops still to do, where each
+ * of them has to stand: Map(index among those to do -> index in todo). Two wanting one place: the later moves on.
+ */
+function pinnedAt(todo) {
+  const pins = state.run.pins || {};
+  const doneN = runStops().filter((s) => s.done).length;
+  const want = todo.map((s, i) => ({ i, at: pins[s.key] })).filter((x) => Number.isFinite(x.at)).sort((a, b) => a.at - b.at);
+  const out = new Map();
+  for (const { i, at } of want) {
+    let k = Math.max(0, Math.min(todo.length - 1, at - doneN));
+    while (out.has(k) && k < todo.length - 1) k++;
+    while (out.has(k) && k > 0) k--;
+    out.set(k, i);
+  }
+  return out;
+}
+
+/**
  * Put the stops that are still to do in order. Straight-line distances give the first answer at once;
  * then the roads of the district, on the phone: one-way streets, turns, turning back, and the side of the street
  * each house is on. Nothing about the stops is sent anywhere.
- * The first state.run.fixed stops still to do are the courier's own choice (the nearest first, the big boxes
- * next...): they stay as they are, and the rest is worked out to follow on from the last of them.
+ * The stops the courier nailed (state.run.pins: "the big box third") stay at their places; the others are
+ * worked out around them.
  *   from  - [lat, lon] to start from (the courier's position)
  *   keep  - true: do not reorder, only redraw the road for the present order
  */
@@ -3580,18 +3603,7 @@ async function reroute({ from = null, keep = false } = {}) {
   if (!state.run) return;
   const token = ++routeToken;
   const todo = runStops().filter((s) => !s.done);
-  const fixed = keep ? todo.length : Math.min(state.run.fixed || 0, todo.length);
-  const head = todo.slice(0, fixed);
-  const rest = todo.slice(fixed);
-  const last = head.length ? head[head.length - 1] : null;
-  // where the stops that are free to move are worked out from: the last one put by hand, or the courier
-  const anchor = last ? [last.lat, last.lon] : from;
-  const straightRest = () => {
-    if (rest.length < 2 && !anchor) return rest;
-    const pts = rest.map((s) => [s.lat, s.lon]);
-    const order = anchor ? optimizeOrder(matrixOf([anchor, ...pts]), true).slice(1).map((i) => i - 1) : optimizeOrder(matrixOf(pts), false);
-    return order.map((i) => rest[i]);
-  };
+  const nails = keep ? new Map() : pinnedAt(todo);
   const through = (stops) => [...(from ? [from] : []), ...stops.map((s) => [s.lat, s.lon])];
   const set = (stops, extra) => {
     // with `keep` the stop numbers stay exactly as they are: they may already be written on the parcels
@@ -3601,25 +3613,48 @@ async function reroute({ from = null, keep = false } = {}) {
     else applyOrder(stops.map((s) => s.key), extra);
     commit();
   };
+  /** In a straight line: the best order around the nailed stops. */
+  const straight = () => {
+    if (keep || todo.length < 2) return todo;
+    const pts = todo.map((s) => [s.lat, s.lon]);
+    const shift = from ? 1 : 0;
+    const M = matrixOf(from ? [from, ...pts] : pts);
+    const pins = new Map([...nails].map(([k, i]) => [k + shift, i + shift]));
+    const order = optimizeAround(M, pins, !!from);
+    return (from ? order.slice(1).map((i) => i - 1) : order).map((i) => todo[i]);
+  };
 
-  let ordered = [...head, ...straightRest()];
-  set(ordered, { line: null, road: false, meters: pathLength(through(ordered)) });
+  let ordered = straight();
+  // with nailed stops the straight answer only seeds the roads: the list does not jump about while they work
+  const quiet = nails.size && todo.length <= 150;
+  if (!quiet) set(ordered, { line: null, road: false, meters: pathLength(through(ordered)) });
 
   if (!todo.length || todo.length > 150) return;
   const graph = await loadRoads();
-  if (!graph || token !== routeToken || !state.run) return;
+  if (token !== routeToken || !state.run) return;
+  if (!graph) {
+    if (quiet) set(ordered, { line: null, road: false, meters: pathLength(through(ordered)) });
+    return;
+  }
   try {
     const start = from ? { here: from } : null;
     let p, list;
-    if (!keep && !fixed) {
+    if (!keep && !nails.size) {
       // all free: the order and the way of coming to every house are chosen together
       list = todo.map(roadStop);
       p = await graph.plan(list, start, {});
       ordered = p.order.map((i) => todo[i]);
     } else {
-      if (!keep && rest.length) {
-        const free = await graph.plan(rest.map(roadStop), anchor ? { here: anchor } : null, {});
-        ordered = [...head, ...free.order.map((i) => rest[i])];
+      if (!keep && nails.size) {
+        // by the roads: only the free stops move, the nailed keep their places; started from the present order and
+        // from the straight-line answer
+        list = todo.map(roadStop);
+        p = await graph.plan(list, start, { pins: nails, seeds: [todo.map((s, i) => i), ordered.map((s) => todo.indexOf(s))] });
+        if (token !== routeToken || !state.run) return;
+        ordered = p.order.map((i) => todo[i]);
+        const { line, meters } = roadLine(graph, p, list, start);
+        set(ordered, { line, road: true, meters });
+        return;
       }
       list = ordered.map(roadStop);
       p = await graph.plan(list, start, { keep: true });
@@ -3629,6 +3664,7 @@ async function reroute({ from = null, keep = false } = {}) {
     set(ordered, { line, road: true, meters });
   } catch (e) {
     console.warn('roads', e);
+    if (quiet && token === routeToken && state.run) set(ordered, { line: null, road: false, meters: pathLength(through(ordered)) });
   }
 }
 
@@ -3638,31 +3674,51 @@ async function reroute({ from = null, keep = false } = {}) {
  */
 function moveStop(key, to, open = true) {
   if (!state.run) return;
-  const todo = runStops().filter((s) => !s.done).map((s) => s.key);
+  const stops = runStops();
+  const doneN = stops.filter((s) => s.done).length;
+  const todo = stops.filter((s) => !s.done).map((s) => s.key);
   const from = todo.indexOf(key);
   if (from < 0) return;
   to = Math.max(0, Math.min(todo.length - 1, to));
   todo.splice(from, 1);
   todo.splice(to, 0, key);
-  // a stop brought in among those already put by hand pushes them down, and they stay his
-  const was = state.run.fixed || 0;
-  const fixed = Math.min(Math.max(to + 1, was + (from >= was && to < was ? 1 : 0)), todo.length);
+  // the stop put by hand is nailed to its place; those nailed before stay nailed where they now stand
+  const pins = {};
+  for (const k of [...Object.keys(state.run.pins || {}), key]) if (todo.includes(k)) pins[k] = doneN + todo.indexOf(k);
   expanded = open ? key : '';
-  applyOrder(todo, { line: null, road: false, fixed });
-  state.run.redo = true; // the order is his now: the app offers to work it all out again
+  applyOrder(todo, { line: null, road: false, fixed: 0, pins });
+  state.run.redo = true; // the app offers to work the rest out again around his places
   commit();
-  reroute();
+  reroute({ keep: true });
 }
-
-/** Let go of the courier's own order: the whole run is worked out again. */
+/** "Оптимизировать": the stops he nailed stay at their places, all the others are worked out again around them. */
 function freeOrder() {
   if (!state.run) return;
   state.run = { ...state.run, fixed: 0, redo: false };
+  const todo = runStops().filter((s) => !s.done);
+  const nailed = todo.filter((s) => Number.isFinite((state.run.pins || {})[s.key]));
   commit();
   reroute();
-  toast('Маршрут оптимизирован заново для всех адресов', 'good');
+  toast(nailed.length ? `Маршрут пересчитан. На своих местах: ${nailed.map((s) => '№' + s.no).join(', ')}` : 'Маршрут оптимизирован заново для всех адресов', 'good');
 }
 
+/** One stop let go: it is free again and goes where the next optimizing puts it. */
+function unpin(key) {
+  if (!state.run || !state.run.pins) return;
+  const pins = { ...state.run.pins };
+  delete pins[key];
+  state.run = { ...state.run, pins, redo: true };
+  commit();
+}
+
+/** All his places let go: the whole run is worked out again. */
+function clearPins() {
+  if (!state.run) return;
+  state.run = { ...state.run, pins: {}, fixed: 0, redo: false };
+  commit();
+  reroute();
+  toast('Закрепления убраны, маршрут посчитан заново', 'good');
+}
 // ---------- the heap sorted into piles: the order of each district from the depot ----------
 
 /** The parcels of one district's pile, the ones not delivered yet. */
@@ -3794,9 +3850,11 @@ function openPiles(id = '') {
 function deliver(key, yes, fail = null) {
   // the courier's own order counts among the stops still to do: it shrinks and grows with them
   const at = runStops().filter((s) => !s.done).findIndex((s) => s.key === key);
-  const fixed = state.run.fixed || 0;
-  if (yes && at >= 0 && at < fixed) state.run.fixed = fixed - 1;
-  if (!yes && fixed) state.run.fixed = fixed + 1; // a stop given back comes first among those to do
+  if (yes && at >= 0 && state.run.pins && key in state.run.pins) {
+    const pins = { ...state.run.pins };
+    delete pins[key];
+    state.run.pins = pins;
+  }
   for (const p of state.parcels) {
     if (p.st === 'pool' || keyOf(p) !== key) continue;
     if (yes && fail && p.st === 'done' && !p.fail) continue; // a parcel already handed over there stays so
@@ -4193,7 +4251,7 @@ function stopTags(s) {
 
 function reverseRun() {
   const todo = runStops().filter((s) => !s.done).map((s) => s.key).reverse();
-  applyOrder(todo, { line: null, road: false, fixed: 0 });
+  applyOrder(todo, { line: null, road: false, fixed: 0, pins: {} });
   commit();
   reroute({ keep: true });
 }
@@ -4427,7 +4485,9 @@ function renderRun() {
     return p ? h('button', { class: 'link', type: 'button', onclick: () => openFix(jobOf(p)) }, 'Уточнить адрес') : null;
   };
 
-  const fixed = Math.min(state.run.fixed || 0, todo.length);
+  const pins = state.run.pins || {};
+  const nailed = (s) => !s.done && Number.isFinite(pins[s.key]);
+  const nailedN = todo.filter(nailed).length;
   const item = (s) => {
     const open = expanded === s.key;
     const note = s.num ? noteOf(s) : '';
@@ -4442,6 +4502,7 @@ function renderRun() {
         s.done ? null : stopTags(s),
         s.done && s.parcels.some((p) => p.fail) ? h('span', { class: 'stop-far' }, icon('cross', 16), 'Не отдал: ' + [...new Set(s.parcels.filter((p) => p.fail).map(failText))].join('; ')) : null,
         note && !open ? h('span', { class: 'stop-key' }, icon('key', 16), note) : null,
+        nailed(s) ? h('span', { class: 'stop-nail' }, icon('lock', 15), `закреплён №${s.no}`) : null,
       ),
     ];
     if (open) {
@@ -4453,9 +4514,10 @@ function renderRun() {
         main.push(handRow(s));
         // the courier's own order: one key; where to put the stop is chosen in its sheet (or the row is dragged)
         main.push(h('button', { class: 'btn wide stop-move', type: 'button', disabled: todo.length < 2, onclick: () => askPlace(s, done.length, todo.length) }, icon('swap', 20), 'Переставить'));
+        if (nailed(s)) main.push(h('button', { class: 'btn wide', type: 'button', onclick: () => { unpin(s.key); toast(`${place(s)} больше не закреплён`); } }, icon('lock', 20), 'Открепить'));
       }
     }
-    const mine = !s.done && at >= 0 && at < fixed;
+    const mine = nailed(s);
     return h('li', { class: 'stop' + (s.done ? ' done' : '') + (s.failed ? ' failed' : '') + (mine ? ' mine' : ''), 'data-key': s.key }, h('div', { class: 'stop-no' }, s.failed ? icon('cross', 22) : s.done ? icon('check', 22) : String(s.no)), h('div', { class: 'stop-main' }, main), s.done ? null : h('span', { class: 'stop-grip', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')));
   };
   const tool = (ico, text, fn) => h('button', { class: 'tool', type: 'button', onclick: fn }, icon(ico, 18), text);
@@ -4494,21 +4556,21 @@ function renderRun() {
     state.run.redo && todo.length > 2
       ? h('section', { class: 'redo', role: 'status' },
         h('b', null, 'Порядок изменился'),
-        h('span', null, 'Оптимизировать маршрут? Приложение заново посчитает самый короткий объезд всех адресов, твои перестановки пропадут.'),
+        h('span', null, nailedN ? `Оптимизировать маршрут? Закреплённые тобой адреса (${todo.filter(nailed).slice(0, 4).map((s) => '№' + s.no).join(', ')}${nailedN > 4 ? '…' : ''}) останутся на своих местах, остальные приложение пересчитает вокруг них.` : 'Оптимизировать маршрут? Приложение заново посчитает самый короткий объезд всех адресов.'),
         h('div', { class: 'row' },
           h('button', { class: 'btn primary', type: 'button', onclick: freeOrder }, icon('route', 20), 'Оптимизировать'),
-          h('button', { class: 'btn', type: 'button', onclick: () => { state.run.redo = false; commit(); } }, 'Оставить мой')))
+          h('button', { class: 'btn', type: 'button', onclick: () => { state.run.redo = false; commit(); } }, 'Оставить как есть')))
       : null,
     // the next stop first, where the eye lands; then the three after it; the whole run on demand
     todo.length ? nowCard(todo[0], stops.length, again, [setRight(todo[0]), todo[0].num && !noteOf(todo[0]) ? addNote(todo[0]) : null]) : null,
     todo.length > 1 ? nextBlock(todo.slice(1, 4), todo[0], todo.length - 1) : null,
     runAll || !todo.length ? h('div', { class: 'run-all', id: 'run-all' },
       todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); }), tool('box', 'Погрузка', () => openSheet({ title: 'Погрузка', body: [h('p', { class: 'hint' }, 'Сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'), loadList(todo)] }))) : null,
-      fixed && todo.length > 1
-        ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
+      nailedN && todo.length > 1
+        ? h('div', { class: 'mine-note' }, h('span', { class: 'hint' }, nailedN === 1 ? 'Закреплён тобой 1 адрес. При оптимизации он остаётся на своём месте.' : `Закреплено тобой: ${addrs(nailedN)}. При оптимизации они остаются на своих местах.`), h('button', { class: 'link', type: 'button', onclick: clearPins }, 'Убрать мои закрепления'))
         : null,
       todo.length > 1 ? dragList(h('ol', { class: 'stops' }, todo.slice(1).map(item)), (key, i) => moveStop(key, i + 1, false)) : null,
-      todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: удерживай адрес и тащи вверх или вниз. Или открой адрес и нажми «Переставить».') : null,
+      todo.length > 2 && !nailedN ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: удерживай адрес и тащи на нужное место, он закрепится там. Потом «Оптимизировать» пересчитает остальные адреса вокруг него.') : null,
       done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
       done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
     ) : null,
@@ -4566,7 +4628,8 @@ function nextBlock(list, from, rest) {
     const gap = dist(prev, [s.lat, s.lon]);
     prev = [s.lat, s.lon];
     const tags = [...new Set(left.flatMap((p) => p.tags || []))].map((t) => TAG_NAME.get(t) || t);
-    const meta = [left.map((p) => (p.apt ? `кв. ${p.apt}` : '')).filter(Boolean).join(', ') || (s.num ? 'без квартиры' : ''), ...tags].filter(Boolean).join(' · ');
+    const nail = Number.isFinite((state.run.pins || {})[s.key]) ? 'закреплён' : '';
+    const meta = [nail, left.map((p) => (p.apt ? `кв. ${p.apt}` : '')).filter(Boolean).join(', ') || (s.num ? 'без квартиры' : ''), ...tags].filter(Boolean).join(' · ');
     return h('button', { class: 'next-row', type: 'button', onclick: () => openStop(s.key) },
       h('span', { class: 'next-n' }, String(s.no)),
       h('span', { class: 'next-main' }, h('b', null, place(s)), meta ? h('small', null, meta) : null),

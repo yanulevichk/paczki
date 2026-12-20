@@ -142,6 +142,62 @@ export function optimizeOrder(M, fixedFirst = false) {
   return win.o;
 }
 
+/**
+ * Order of visiting where some stops are nailed to their places by the courier ("the big box third").
+ * pins: Map(position in the order -> node). With fixedFirst node 0 is the start and stays at position 0.
+ * The free stops are put in the best order found around the nailed ones: a good order of the free stops alone,
+ * the nailed ones put in, then the free stops moved about (single moves and reversals) while every nailed one
+ * keeps its place. → node indices, length n
+ */
+export function optimizeAround(M, pins, fixedFirst = false) {
+  const n = M.length;
+  const at = new Map();
+  for (const [pos, node] of pins) if (pos >= 0 && pos < n && !(fixedFirst && (pos === 0 || node === 0))) at.set(pos, node);
+  if (!at.size) return optimizeOrder(M, fixedFirst);
+  const nailed = new Set(at.values());
+  const free = [...Array(n).keys()].filter((i) => !nailed.has(i));
+  // the free stops on their own first
+  const sub = free.map((a) => free.map((b) => M[a][b]));
+  let F = optimizeOrder(sub, fixedFirst && free[0] === 0).map((i) => free[i]);
+  const slots = [...Array(n).keys()].filter((p) => !at.has(p));
+  const merge = (f) => {
+    const o = new Array(n);
+    for (const [p, node] of at) o[p] = node;
+    for (let k = 0; k < slots.length; k++) o[slots[k]] = f[k];
+    return o;
+  };
+  const cost = (f) => {
+    const o = merge(f);
+    let s = 0;
+    for (let i = 1; i < n; i++) s += M[o[i - 1]][o[i]];
+    return s;
+  };
+  const lo = fixedFirst ? 1 : 0;
+  const m = F.length;
+  let best = cost(F);
+  for (let pass = 0, improved = true; improved && pass < 30; pass++) {
+    improved = false;
+    for (let i = lo; i < m - 1; i++) {
+      for (let j = i + 1; j < m; j++) {
+        const cand = F.slice(0, i).concat(F.slice(i, j + 1).reverse(), F.slice(j + 1));
+        const c = cost(cand);
+        if (c < best - 1e-9) { F = cand; best = c; improved = true; }
+      }
+    }
+    for (let i = lo; i < m; i++) {
+      for (let j = lo; j < m; j++) {
+        if (i === j) continue;
+        const cand = F.slice();
+        const [x] = cand.splice(i, 1);
+        cand.splice(j, 0, x);
+        const c = cost(cand);
+        if (c < best - 1e-9) { F = cand; best = c; improved = true; }
+      }
+    }
+  }
+  return merge(F);
+}
+
 /** The shortest open path from stop 0 through all the others, found by weighing every order (Held–Karp). */
 function exactFrom0(M) {
   const n = M.length;

@@ -1434,3 +1434,7 @@ ol.steps { margin: 0 0 14px; padding-left: 22px; display: grid; gap: 8px; line-h
 .more-row b { font-size: 16px; }
 .more-row small { font-size: 13px; color: var(--ink-2); }
 .more-row.bad, .more-row.bad b { color: var(--bad, #d64545); }
+/* a stop the courier nailed to its place */
+.stop-nail { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; padding: 3px 8px; border-radius: 8px; background: var(--accent-soft); color: var(--ink); font-size: 13px; font-weight: 700; }
+.mine-note { display: grid; gap: 4px; justify-items: start; margin: 4px 16px 10px; }
+.mine-note .link { min-height: 44px; font-weight: 700; }

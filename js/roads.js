@@ -316,7 +316,8 @@ export class Roads {
    *   stops: [{ lat, lon, street }]
    *   start: { depot: [lat, lon] } | { here: [lat, lon] } | null
    *   opts: { first: index of the stop that must come first, keep: true to keep the given order, sides: false to
-   *           leave the side of the street and the turns out (for comparison) }
+   *           leave the side of the street and the turns out (for comparison), pins: Map(place -> stop) nailed by
+   *           the courier, seeds: full orders to start the search from when there are pins }
    * -> { order: [stop indices], arcs: [arc at every stop], seconds, legs }
    */
   async plan(stops, start = null, opts = {}) {
@@ -392,7 +393,7 @@ export class Roads {
         C0[t] = Math.min(c + PARK + arrive(t), start.here && d <= WALK_OTHER_STREET ? (d * WALK_DETOUR) / WALK : Infinity);
       }
     }
-    const order = opts.keep ? [...Array(n).keys()] : solve(n, stateOf, C0, C, opts.first ?? -1);
+    const order = opts.keep ? [...Array(n).keys()] : opts.pins && opts.pins.size ? solveAround(n, stateOf, C0, C, opts.pins, opts.seeds) : solve(n, stateOf, C0, C, opts.first ?? -1);
     const pick = bestStates(order, stateOf, C0, C);
     return { order, arcs: pick.states.map((s) => states[s].arc), seconds: pick.cost, spots, states: pick.states.map((s) => states[s]), C, C0, stateOf };
   }
@@ -773,6 +774,59 @@ export function search(n, stateOf, C0, C, first = -1) {
     if (oc < bestCost - 1e-6) { bestCost = oc; best = o; }
   }
   return best;
+}
+
+/**
+ * The best order when some stops are nailed by the courier: pins Map(place in the order -> stop). Only the free
+ * stops move, the nailed keep their places. Started from each of the given orders (`seeds`: full orders, e.g. the
+ * present one and a straight-line answer), then shaken and settled again while time allows.
+ */
+export function solveAround(n, stateOf, C0, C, pins, seeds = []) {
+  const at = new Map([...pins].filter(([p, x]) => p >= 0 && p < n && x >= 0 && x < n));
+  const nailed = new Set(at.values());
+  const slots = [...Array(n).keys()].filter((p) => !at.has(p));
+  const merge = (f) => {
+    const o = new Array(n);
+    for (const [p, x] of at) o[p] = x;
+    slots.forEach((p, k) => (o[p] = f[k]));
+    return o;
+  };
+  const cost = (f) => costOf(merge(f), stateOf, C0, C);
+  // the best order with nothing nailed, turned so that the first nailed stop falls on its place: the way runs
+  // on from it as before, and what lay before it is driven at the end (or the other way round)
+  const open = search(n, stateOf, C0, C, -1);
+  const [p0, x0] = [...at].sort((a, b) => a[0] - b[0])[0];
+  const k = open.indexOf(x0);
+  const turned = [open];
+  if (k >= p0) turned.push(open.slice(k - p0).concat(open.slice(0, k - p0).reverse()));
+  if (k + p0 < n) turned.push(open.slice(0, k + p0 + 1).reverse().concat(open.slice(k + p0 + 1)));
+  const starts = [...turned, ...seeds].filter((s) => s.length === n).map((s) => s.filter((x) => !nailed.has(x)));
+  if (!starts.length) starts.push([...Array(n).keys()].filter((x) => !nailed.has(x)));
+  const began = Date.now();
+  const budget = n <= 25 ? 600 : n <= 50 ? 1200 : 2400;
+  let best = null, bestCost = Infinity;
+  for (const [idx, f0] of starts.entries()) {
+    // each start gets its share of the time
+    const f = improve(f0, cost, false, began + (budget * (idx + 1)) / starts.length);
+    const c = cost(f);
+    if (c < bestCost) { bestCost = c; best = f; }
+  }
+  let seed = 4242;
+  const rnd = (k) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % k);
+  const m = best.length;
+  while (Date.now() - began < budget * 1.5 && m >= 8) {
+    const cut = [1 + rnd(m - 3), 0, 0];
+    cut[1] = cut[0] + 1 + rnd(m - cut[0] - 2);
+    cut[2] = cut[1] + 1 + rnd(m - cut[1] - 1);
+    cut.sort((a, b) => a - b);
+    const [a, b, c] = cut;
+    if (!(a < b && b < c && c < m)) continue;
+    const kicked = best.slice(0, a).concat(best.slice(b, c), best.slice(a, b), best.slice(c));
+    const f = improve(kicked, cost, false, began + budget * 1.5);
+    const fc = cost(f);
+    if (fc < bestCost - 1e-6) { bestCost = fc; best = f; }
+  }
+  return merge(best);
 }
 
 function improve(order, cost, keepFirst, deadline) {

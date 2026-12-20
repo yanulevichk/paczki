@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { AddressDb, parseHouse, editDistance } from '../js/addressdb.js';
 import { readLabelText, decide, resolveFields, findParcelCode } from '../js/matcher.js';
 import { parseAnyAddress, houseReadings, awayGuesses, ownRows, choosePlace, ownStreet, nextDoors, sameStreet, nearStreet, plainStreet, tidyPostcode } from '../js/away.js';
-import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, pathLength } from '../js/planner.js';
+import { groupStops, stopKey, pickClusters, orderStops, optimizeOrder, optimizeAround, pathLength } from '../js/planner.js';
 import { dist } from '../js/geo.js';
 import { learn, habitOf, habitText, KEEP } from '../js/habit.js';
 import { holdsFlat, doorFor, doorName } from '../js/doors.js';
@@ -1158,6 +1158,30 @@ test('roads: the exact order is the best of every order and every direction', as
   }
 });
 
+test('roads: a stop nailed by hand keeps its place and the rest is ordered around it', async () => {
+  const { solveAround, search, bestStates } = await import('../js/roads.js');
+  let seed = 9;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const perms = (a) => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+  for (let round = 0; round < 6; round++) {
+    const n = 7;
+    const stateOf = [];
+    let S = 0;
+    for (let i = 0; i < n; i++) { const k = rnd() < 0.3 ? 1 : 2; stateOf.push([...Array(k).keys()].map((j) => S + j)); S += k; }
+    const pos = [...Array(n)].map(() => [rnd() * 1000, rnd() * 1000]);
+    const owner = stateOf.flatMap((l, i) => l.map(() => i));
+    const C = [...Array(S)].map((_, a) => Float64Array.from({ length: S }, (_, b) => Math.hypot(pos[owner[a]][0] - pos[owner[b]][0], pos[owner[a]][1] - pos[owner[b]][1]) + rnd() * 300));
+    const C0 = Float64Array.from({ length: S }, () => rnd() * 500);
+    const nailed = round % n, place = 2;
+    let brute = Infinity;
+    for (const p of perms([...Array(n).keys()].filter((x) => x !== nailed))) brute = Math.min(brute, bestStates([...p.slice(0, place), nailed, ...p.slice(place)], stateOf, C0, C).cost);
+    const o = solveAround(n, stateOf, C0, C, new Map([[place, nailed]]), [search(n, stateOf, C0, C)]);
+    assert.deepEqual([...o].sort(), [...Array(n).keys()], 'every stop once');
+    assert.equal(o[place], nailed, 'the nailed stop stays on its place');
+    assert.ok(bestStates(o, stateOf, C0, C).cost <= brute * 1.05 + 1e-6, `round ${round}: close to the best with the nail`);
+  }
+});
+
 test('roads: real stops of every district are put in order on the phone, along the roads', async () => {
   const { Roads } = await import('../js/roads.js');
   const roads = new Roads(JSON.parse(await readFile(new URL('../data/roads.json', import.meta.url), 'utf8')));
@@ -1421,4 +1445,27 @@ test('a login is latin letters and digits, 3 to 24, in lower case', () => {
   assert.equal(tidyLogin('Иван'), '');
   assert.equal(tidyLogin('ab'), '');
   assert.equal(tidyLogin('a b c'), '');
+});
+
+test('a stop nailed by hand keeps its place, the rest is ordered around it', () => {
+  // 40 points along one street, shuffled; the courier wants the 31st of them third
+  const line = [...Array(40).keys()].map((i) => [52.2 + i * 0.001, 21.0]);
+  const pts = line.map((p, i) => line[(i * 17) % 40]);
+  const M = pts.map((a) => pts.map((b) => dist(a, b)));
+  const big = pts.indexOf(line[30]);
+  const len = (ord) => ord.slice(1).reduce((s, x, i) => s + M[ord[i]][x], 0);
+  const o = optimizeAround(M, new Map([[2, big]]));
+  assert.equal(o.length, 40);
+  assert.equal(new Set(o).size, 40);
+  assert.equal(o[2], big);
+  // no worse than the best free order with the nailed stop simply put third
+  const free = optimizeOrder(M).filter((x) => x !== big);
+  free.splice(2, 0, big);
+  assert.ok(len(o) <= len(free) + 1e-6);
+  // from a start: the start stays first, the nailed stop where it was put
+  const o2 = optimizeAround(M, new Map([[5, big]]), true);
+  assert.equal(o2[0], 0);
+  assert.equal(o2[5], big);
+  // nothing nailed: the same as the free order
+  assert.deepEqual(optimizeAround(M, new Map()), optimizeOrder(M));
 });
