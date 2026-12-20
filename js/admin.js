@@ -67,7 +67,7 @@ function loginForm(reason) {
   fill(seg, h('button', { type: 'button', 'data-v': '0', onclick: () => setMode(false) }, 'Вход'), h('button', { type: 'button', 'data-v': '1', onclick: () => setMode(true) }, 'Регистрация'));
   const form = h('form', { class: 'panel login' },
     h('h2', null, 'Кабинет управляющего'),
-    seg, nameRow,
+    nameRow,
     h('div', { class: 'field' }, h('label', { for: 'a-login' }, 'Логин'), login),
     h('div', { class: 'field' }, h('label', { for: 'a-pass' }, 'Пароль'), word),
     said, go);
@@ -92,13 +92,11 @@ function loginForm(reason) {
 function notManager() {
   fill(root,
     h('div', { class: 'panel login' },
-      h('h2', null, 'Это не вход управляющего'),
-      h('p', null, `Ты вошёл как «${me.login}». Кабинет открыт только управляющему.`),
-      h('p', { class: 'hint' }, 'Если это твой вход и ты управляющий, один раз выполни в Supabase → SQL Editor:'),
-      h('pre', { class: 'sql' }, `update public.profiles set role = 'admin', status = 'ok' where login = '${tidyLogin(me.login)}';`),
+      h('h2', null, 'Здесь открыт вход работника'),
+      h('p', null, `Сейчас в кабинете вход «${me.login}» — это работник, не управляющий.`),
+      h('p', { class: 'hint' }, 'Так бывает, если регистрировать работника в этом же браузере. Выйди и войди своим логином управляющего. Работник при этом не пострадает.'),
       h('div', { class: 'row' },
-        h('button', { class: 'btn go', type: 'button', onclick: start }, 'Проверить ещё раз'),
-        h('button', { class: 'btn', type: 'button', onclick: async () => { await cloud.signOut(); start(); } }, 'Выйти'))));
+        h('button', { class: 'btn go', type: 'button', onclick: async () => { await cloud.signOut(); me = null; start(); } }, 'Выйти и войти как управляющий'))));
 }
 
 // ---------- the office ----------

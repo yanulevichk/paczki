@@ -7,15 +7,17 @@ const KEY = 'sb_publishable_b6BJ5yX41gpChPjGwgrx9w_wd5UqrGH';
 const LIB = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 // a login is not an e-mail: it is turned into an address that never receives mail
 const DOMAIN = 'login.paczki.invalid';
-const PROFILE = 'paczki.profile'; // the last profile seen, for working without signal
-
 const inPage = typeof window !== 'undefined';
+// The cabinet keeps its own sign-in, so registering or signing in a worker
+// in the app on the same browser never pushes the manager out of the cabinet.
+const SPOT = inPage && /admin\.html$/.test(location.pathname) ? '.admin' : '';
+const PROFILE = 'paczki.profile' + SPOT; // the last profile seen, for working without signal
 let client = null;
 
 async function sb() {
   if (client) return client;
   const { createClient } = await import(LIB);
-  client = createClient(URL_, KEY, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'paczki.auth' } });
+  client = createClient(URL_, KEY, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'paczki.auth' + SPOT } });
   return client;
 }
 
