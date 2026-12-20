@@ -1,6 +1,6 @@
 // The manager's office: who may work and where, how the runs go now, what the day gave, where a parcel went.
 // Everything is read from the base with the manager's own account; the rules of the base let no one else in.
-import { cloud, tidyLogin } from './cloud.js';
+import { cloud, tidyLogin, loginFrom } from './cloud.js';
 import { h, fill } from './ui.js';
 
 const root = document.getElementById('root');
@@ -15,6 +15,8 @@ let map = null;
 let marks = null;
 let peopleNote = null; // the last word of the People tab, kept over its redraws
 let peopleTimer = 0;
+let adding = false; // the form "Добавить работника" is open
+let made = null; // the worker just made: { name, login, password }, shown until "Готово"
 
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' }); // YYYY-MM-DD
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Warsaw' });
@@ -129,7 +131,7 @@ async function reloadPeople() {
 
 async function refreshPeople() {
   // not while a district is being chosen or a role picked
-  if (document.hidden || root.querySelector('.acts .ask') || (document.activeElement && document.activeElement.tagName === 'SELECT')) return;
+  if (document.hidden || adding || made || root.querySelector('.acts .ask') || (document.activeElement && document.activeElement.tagName === 'SELECT')) return;
   try {
     const fresh = await cloud.people();
     if (JSON.stringify(fresh) === JSON.stringify(people)) return;
@@ -198,12 +200,93 @@ function peopleTab(body) {
       role, zoneBox, acts);
   };
   fill(body,
+    made ? madeCard() : adding ? addForm() : null,
     h('section', { class: 'panel' },
-      h('h2', null, 'Люди'),
-      h('p', { class: 'hint' }, 'Новый человек сам регистрируется в приложении (ссылка «Зарегистрироваться» под входом). Он появится здесь сам, с пометкой «ждёт»: нажми «Пустить» и выбери район. Сортировщик и управляющий видят все районы.'),
+      h('div', { class: 'head-row' },
+        h('h2', null, 'Люди'),
+        adding || made ? null : h('button', { class: 'btn go', type: 'button', onclick: () => { adding = true; show(); } }, '+ Добавить работника')),
+      h('p', { class: 'hint' }, 'Добавь работника: имя и район. Логин и пароль приложение придумает само, ты передашь их работнику. Ещё человек может зарегистрироваться сам в приложении: тогда он появится здесь с пометкой «ждёт», нажми «Пустить» и выбери район. Забыл пароль — выключи старый вход и добавь его заново.'),
       said,
       ...(list.length ? list.map(row) : [h('p', null, 'Пока никого.')]),
       h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: reloadPeople }, 'Обновить список'))));
+}
+
+/** The form of a new worker: a name, a login made of it (may be changed), the role and the district. */
+function addForm() {
+  const name = h('input', { class: 'input', id: 'w-name', autocomplete: 'off', maxlength: '40', placeholder: 'Например: Иван' });
+  const login = h('input', { class: 'input', id: 'w-login', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxlength: '24', placeholder: 'появится сам из имени' });
+  let touched = false;
+  name.addEventListener('input', () => { if (!touched) login.value = loginFrom(name.value); });
+  login.addEventListener('input', () => { touched = !!login.value; });
+  let role = 'courier';
+  let zone = '';
+  const roleSeg = h('div', { class: 'seg' });
+  const zoneRow = h('div', { class: 'field' });
+  const zoneSeg = h('div', { class: 'seg' });
+  const paint = () => {
+    for (const b of roleSeg.children) b.setAttribute('aria-pressed', String(b.dataset.v === role));
+    for (const b of zoneSeg.children) b.setAttribute('aria-pressed', String(b.dataset.v === zone));
+    zoneRow.hidden = role !== 'courier';
+  };
+  fill(roleSeg, ...[['courier', 'Курьер'], ['sorter', 'Сортировщик']].map(([v, t]) => h('button', { type: 'button', 'data-v': v, onclick: () => { role = v; paint(); } }, t)));
+  fill(zoneSeg, ...zones.map((z) => h('button', { type: 'button', 'data-v': z.id, title: z.name || '', onclick: () => { zone = z.id; paint(); } }, z.id)));
+  fill(zoneRow, h('label', null, 'Район'), zoneSeg);
+  const said = h('p', { class: 'hint', role: 'status' });
+  const go = h('button', { class: 'btn go', type: 'submit' }, 'Создать вход');
+  const form = h('form', { class: 'panel add' },
+    h('h2', null, 'Новый работник'),
+    h('div', { class: 'field' }, h('label', { for: 'w-name' }, 'Имя'), name),
+    h('div', { class: 'field' }, h('label', null, 'Кто он'), roleSeg),
+    zoneRow,
+    h('div', { class: 'field' }, h('label', { for: 'w-login' }, 'Логин'), login),
+    said,
+    h('div', { class: 'row' }, go, h('button', { class: 'btn', type: 'button', onclick: () => { adding = false; show(); } }, 'Отмена')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    go.disabled = true;
+    said.className = 'hint';
+    said.textContent = 'Создаю вход';
+    const got = await cloud.createWorker({ name: name.value, login: touched ? login.value : '', role, zones: role === 'courier' && zone ? [zone] : [] });
+    go.disabled = false;
+    if (got.error) {
+      said.className = 'hint bad';
+      said.textContent = got.error;
+      return;
+    }
+    adding = false;
+    made = { name: name.value.trim(), login: got.login, password: got.password, role, zone };
+    try { people = await cloud.people(); } catch {}
+    show();
+  });
+  paint();
+  setTimeout(() => name.focus(), 0);
+  return form;
+}
+
+/** The login and password of the worker just made, to pass on: shown once, until "Готово". */
+function madeCard() {
+  const site = new URL('./', location.href).href;
+  const text = `Пачки: ${site}\nЛогин: ${made.login}\nПароль: ${made.password}`;
+  const said = h('p', { class: 'hint', role: 'status' });
+  return h('section', { class: 'panel made' },
+    h('h2', null, `${made.name}: вход готов`),
+    h('p', null, made.role === 'courier' ? `Курьер, район ${made.zone}. Уже пущен: подтверждать не надо.` : 'Сортировщик, все районы. Уже пущен: подтверждать не надо.'),
+    h('dl', { class: 'creds' },
+      h('dt', null, 'Сайт'), h('dd', null, site),
+      h('dt', null, 'Логин'), h('dd', null, made.login),
+      h('dt', null, 'Пароль'), h('dd', null, made.password)),
+    h('p', { class: 'hint' }, 'Передай это работнику. Пароль показан только сейчас: потом его не увидеть.'),
+    said,
+    h('div', { class: 'row' },
+      h('button', { class: 'btn go', type: 'button', onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          said.textContent = 'Скопировал. Вставь в сообщение работнику.';
+        } catch {
+          said.textContent = 'Не скопировалось: перепиши логин и пароль вручную.';
+        }
+      } }, 'Скопировать'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { made = null; show(); } }, 'Готово')));
 }
 
 async function liveTab(body) {

@@ -42,9 +42,18 @@ nav.tabs .n { display: inline-block; min-width: 20px; margin-left: 6px; padding:
 .input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .input:focus, .btn:focus-visible, nav.tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .login { max-width: 380px; margin: 60px auto; }
-.login .seg { display: flex; gap: 6px; margin-bottom: 14px; }
-.login .seg button { flex: 1; padding: 8px; border: 0; border-radius: 10px; background: var(--panel-2); color: var(--ink-2); font-weight: 600; cursor: pointer; }
-.login .seg button[aria-pressed='true'] { background: var(--ink); color: var(--bg); }
+.login .seg, .add .seg { display: flex; gap: 6px; margin-bottom: 14px; }
+.add .seg { margin-bottom: 0; flex-wrap: wrap; }
+.login .seg button, .add .seg button { flex: 1; padding: 10px 8px; border: 0; border-radius: 10px; background: var(--panel-2); color: var(--ink-2); font-weight: 600; font-size: 15px; cursor: pointer; }
+.login .seg button[aria-pressed='true'], .add .seg button[aria-pressed='true'] { background: var(--ink); color: var(--bg); }
+.add { max-width: 480px; }
+.head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.head-row h2 { margin: 0; }
+.made { border: 2px solid var(--accent); max-width: 480px; }
+.creds { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 12px 0; font-size: 15px; }
+.creds dt { color: var(--ink-3); }
+.creds dd { margin: 0; font-weight: 650; word-break: break-all; }
+.creds dd:nth-of-type(n+2) { font-size: 22px; letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
 .person { display: grid; grid-template-columns: minmax(160px, 1.2fr) 170px minmax(240px, 1.6fr) 210px; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
 .person:first-of-type { border-top: 0; }
 .person b { display: block; font-size: 16px; }

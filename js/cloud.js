@@ -25,6 +25,26 @@ export function tidyLogin(text) {
   return /^[a-z0-9._-]{3,24}$/.test(v) ? v : '';
 }
 
+const LATIN = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya', і: 'i', ї: 'yi', є: 'ye', ґ: 'g', ł: 'l' };
+
+/** "Женя К." → "zhenya.k", "Łukasz" → "lukasz": a login made of a name, or '' when nothing is left of it. */
+export function loginFrom(name) {
+  const words = String(name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .split('').map((c) => (c in LATIN ? LATIN[c] : c)).join('')
+    .replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+  let v = words.join('.').slice(0, 24).replace(/\.$/, '');
+  if (!v) return '';
+  while (v.length < 3) v += '1';
+  return tidyLogin(v);
+}
+
+/** n random digits: a password a worker types with one thumb. */
+function digits(n) {
+  const a = new Uint32Array(n);
+  crypto.getRandomValues(a);
+  return Array.from(a, (x) => String(x % 10)).join('');
+}
+
 const say = (e) => {
   const m = String((e && (e.message || e.error_description)) || e || '');
   if (/invalid login credentials/i.test(m)) return 'Логин или пароль не подошёл.';
@@ -134,6 +154,40 @@ export const cloud = {
     const { data, error } = await s.from('profiles').select('*').order('created_at');
     if (error) throw new Error(say(error));
     return data;
+  },
+  /**
+   * The manager makes a worker's account himself: a login from the name, six digits for a password, let in at
+   * once. It is made through a second client that keeps nothing, so the manager stays signed in as himself.
+   * → { login, password, user_id } or { error }.
+   */
+  async createWorker({ name, login, role = 'courier', zones = [] }) {
+    const nm = String(name || '').trim();
+    if (!nm) return { error: 'Впиши имя.' };
+    const base = tidyLogin(login) || loginFrom(nm);
+    if (!base) return { error: 'Логин: латинские буквы и цифры, от 3 до 24 знаков.' };
+    if (role === 'courier' && !zones.length) return { error: 'Выбери район.' };
+    try {
+      const { createClient } = await import(LIB);
+      const side = createClient(URL_, KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'paczki.side' } });
+      const password = digits(6);
+      // a login already taken gets a number at the end: ivan, ivan2, ivan3…
+      for (let i = 1; i <= 9; i++) {
+        const l = i === 1 ? base : (base.slice(0, 22) + i);
+        const { data, error } = await side.auth.signUp({ email: `${l}@${DOMAIN}`, password, options: { data: { login: l, name: nm } } });
+        if (error) {
+          if (/already registered|already exists|duplicate/i.test(error.message || '') && !tidyLogin(login)) continue;
+          return { error: say(error) };
+        }
+        if (!data.user) return { error: 'Сервер не создал вход. Попробуй ещё раз.' };
+        if (!data.session) return { error: 'Вход создан, но база просит подтвердить почту. Выключи «Confirm email» в Supabase.' };
+        // the trigger has made his row "waiting": the manager lets him in with his role and districts
+        await this.setPerson(data.user.id, { status: 'ok', role, zones, name: nm });
+        return { login: l, password, user_id: data.user.id };
+      }
+      return { error: 'Все похожие логины заняты. Впиши другой логин.' };
+    } catch (e) {
+      return { error: e.message ? say(e) : String(e) };
+    }
   },
   async setPerson(userId, patch) {
     const s = await sb();

@@ -14,7 +14,7 @@ import { Plan } from '../js/plan.js';
 import { askClaude, parseAnswer, costOf, ReadError, askFirm } from '../js/ocr.js';
 import { firmName, firmFromCode } from '../js/firms.js';
 import { readDay, dayFile, meters } from '../js/track.js';
-import { tidyLogin } from '../js/cloud.js';
+import { tidyLogin, loginFrom } from '../js/cloud.js';
 import { parseAddressCode, parseRoutingCode, labelCodes, mergeCodes, resolveCodes, fingerprint } from '../js/codes.js';
 
 const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
@@ -1445,6 +1445,15 @@ test('a login is latin letters and digits, 3 to 24, in lower case', () => {
   assert.equal(tidyLogin('Иван'), '');
   assert.equal(tidyLogin('ab'), '');
   assert.equal(tidyLogin('a b c'), '');
+});
+
+test('a worker’s login is made of his name', () => {
+  assert.equal(loginFrom('Женя'), 'zhenya');
+  assert.equal(loginFrom('Иван Петров'), 'ivan.petrov');
+  assert.equal(loginFrom('Łukasz'), 'lukasz');
+  assert.equal(loginFrom('Ян'), 'yan');
+  assert.equal(loginFrom('Ли'), 'li1');
+  assert.equal(loginFrom('!!!'), '');
 });
 
 test('a stop nailed by hand keeps its place, the rest is ordered around it', () => {
