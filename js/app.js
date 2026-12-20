@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 38;
+const VERSION = 39;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -668,7 +668,7 @@ function openPhoto(p, after) {
   openSheet({
     title: `Пачка №${p.no}`,
     body: [
-      h('p', { class: 'hint' }, label(p) + (p.apt ? `, кв. ${p.apt}` : '')),
+      h('p', { class: 'hint' }, label(p)),
       img,
       h('div', { class: 'row' },
         h('button', { class: 'btn' + (p.ph ? '' : ' primary'), type: 'button', onclick: () => retakePhoto(p, () => { again(); if (after) after(); }) }, icon('camera', 20), p.ph ? 'Переснять' : 'Сфоткать посылку'),
@@ -1363,7 +1363,7 @@ function setTab(next) {
   if (tab === next) return;
   tab = next;
   $('app').dataset.tab = tab;
-  for (const name of ['scan', 'map', 'run']) $('screen-' + name).hidden = name !== tab;
+  for (const name of ['scan', 'map', 'run', 'parcels', 'more']) $('screen-' + name).hidden = name !== tab;
   for (const b of document.querySelectorAll('.tabs button')) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
@@ -1393,11 +1393,12 @@ function render() {
   // the badge counts the addresses still ahead; with none left it goes away
   // before a run the tab is the list of the courier's own parcels, during one it is the run
   const runTab = !state.run && !db.sorting;
-  document.querySelector('button[data-tab="run"] .tab-text').textContent = runTab ? 'Пачки' : 'Рейс';
   $('tab-run-n').textContent = String((runTab ? ownPool().length : runStops().filter((s) => !s.done).length) || '');
   if (tab === 'scan') renderScan();
   if (tab === 'map') renderMap();
   if (tab === 'run') renderRun();
+  if (tab === 'parcels') renderParcels();
+  if (tab === 'more') renderMore();
 }
 
 // ---------- camera ----------
@@ -4426,20 +4427,6 @@ function renderRun() {
     return p ? h('button', { class: 'link', type: 'button', onclick: () => openFix(jobOf(p)) }, 'Уточнить адрес') : null;
   };
 
-  // the stop to go to now: one large card with everything needed at the door
-  const hero = (s) =>
-    h(
-      'section',
-      { class: 'next', 'aria-label': 'Следующая остановка' },
-      labelCard(s, stops.length, h('span', null, packs(s.parcels.filter((p) => p.st !== 'done').length) + (roughText(s) ? ' · ' + roughText(s) : '')), again),
-      alien(s),
-      stopTags(s),
-      s.num ? noteChip(s, again) : null,
-      handRow(s),
-      setRight(s),
-      s.num && !noteOf(s) ? addNote(s) : null,
-    );
-
   const fixed = Math.min(state.run.fixed || 0, todo.length);
   const item = (s) => {
     const open = expanded === s.key;
@@ -4512,19 +4499,156 @@ function renderRun() {
           h('button', { class: 'btn primary', type: 'button', onclick: freeOrder }, icon('route', 20), 'Оптимизировать'),
           h('button', { class: 'btn', type: 'button', onclick: () => { state.run.redo = false; commit(); } }, 'Оставить мой')))
       : null,
-    // the next stop first, where the eye lands: the rest of the tools come after it
-    todo.length ? hero(todo[0]) : null,
-    todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); }), tool('box', 'Погрузка', () => openSheet({ title: 'Погрузка', body: [h('p', { class: 'hint' }, 'Сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'), loadList(todo)] }))) : null,
-    fixed && todo.length > 1
-      ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
-      : null,
-    todo.length > 1 ? dragList(h('ol', { class: 'stops' }, todo.slice(1).map(item)), (key, i) => moveStop(key, i + 1, false)) : null,
-    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: удерживай адрес и тащи вверх или вниз. Или открой адрес и нажми «Переставить».') : null,
-    done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
-    done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
+    // the next stop first, where the eye lands; then the three after it; the whole run on demand
+    todo.length ? nowCard(todo[0], stops.length, again, [setRight(todo[0]), todo[0].num && !noteOf(todo[0]) ? addNote(todo[0]) : null]) : null,
+    todo.length > 1 ? nextBlock(todo.slice(1, 4), todo[0], todo.length - 1) : null,
+    runAll || !todo.length ? h('div', { class: 'run-all', id: 'run-all' },
+      todo.length > 1 ? h('div', { class: 'run-tools' }, tool('locate', 'От меня', fromMe), tool('swap', 'Развернуть', reverseRun), tool('map', 'На карте', () => { setTab('map'); fitStops(todo); }), tool('box', 'Погрузка', () => openSheet({ title: 'Погрузка', body: [h('p', { class: 'hint' }, 'Сверху вниз: первая — в глубину к кабине, последняя — у задней двери.'), loadList(todo)] }))) : null,
+      fixed && todo.length > 1
+        ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
+        : null,
+      todo.length > 1 ? dragList(h('ol', { class: 'stops' }, todo.slice(1).map(item)), (key, i) => moveStop(key, i + 1, false)) : null,
+      todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: удерживай адрес и тащи вверх или вниз. Или открой адрес и нажми «Переставить».') : null,
+      done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
+      done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
+    ) : null,
     h('div', { class: 'run-foot' },
       h('button', { class: 'btn wide', type: 'button', onclick: openReport }, icon('list', 20), 'Отчёт за день'),
       todo.length ? h('button', { class: 'btn danger wide', type: 'button', onclick: finishRun }, 'Завершить рейс') : null,
+    ),
+  );
+}
+
+let runAll = false; // the whole run is open under "Дальше"
+
+/** The stop to go to now: number, address, flat / entrance / floor in large cells, marks, photo, and the keys. */
+function nowCard(s, total, after, extra = []) {
+  const left = s.parcels.filter((p) => p.st !== 'done');
+  const apts = [...new Set(left.map((p) => p.apt || ''))];
+  const gap = me ? dist([me.lat, me.lon], [s.lat, s.lon]) : 0;
+  const sub = [packs(left.length), gap ? far(gap) + ' от тебя' : '', roughText(s)].filter(Boolean).join(' · ');
+  // one flat: its facts in three cells; several: the rows of the label, one per flat
+  let facts = null;
+  if (apts.length === 1 && s.num && (!s.far || s.zone)) {
+    const info = apts[0] ? flatInfo(s, apts[0]) : '';
+    let door = '—', floor = '—';
+    for (const t of info ? info.split(', ') : []) {
+      if (/^подъезд /.test(t)) door = t.slice(8);
+      else if (/этаж|партер/.test(t)) floor = t.replace(/^примерно /, '≈').replace(' этаж', '');
+    }
+    const cell = (word, value, go) => h(go ? 'button' : 'div', { class: 'fact', type: go ? 'button' : null, onclick: go }, h('small', null, word), h('b', null, value));
+    const edit = apts[0] ? () => openFlat(s, apts[0], after) : null;
+    facts = h('div', { class: 'facts' }, cell('квартира', apts[0] || 'нет', null), cell('подъезд', door, edit), cell('этаж', floor, edit));
+  }
+  const code = apts.length === 1 && apts[0] ? (flatInfo(s, apts[0]).match(/код ([^,]+)/) || [])[1] : '';
+  return h('section', { class: 'now', 'aria-label': 'Сейчас' },
+    h('div', { class: 'now-tag' }, 'Сейчас'),
+    h('div', { class: 'now-head' },
+      h('div', { class: 'now-no' }, String(s.no), h('small', null, `из ${total}`)),
+      h('div', null, h('div', { class: 'now-addr' }, place(s)), h('div', { class: 'now-sub' }, sub))),
+    s.far ? h('span', { class: 'stop-far' }, icon('away', 16), s.zone ? `Это ${db.numOf(s.zone)}` : 'Не наша') : null,
+    facts || parcelLines(s, after),
+    code ? h('div', { class: 'now-code' }, icon('key', 18), 'код ' + code) : null,
+    stopTags(s),
+    s.num ? noteChip(s, after) : null,
+    firmStrip(s, after),
+    photoStrip(s, after),
+    handRow(s),
+    ...extra,
+  );
+}
+
+/** "Дальше": the next few stops, small; a tap opens one; the whole run opens under them. */
+function nextBlock(list, from, rest) {
+  let prev = [from.lat, from.lon];
+  const rows = list.map((s) => {
+    const left = s.parcels.filter((p) => p.st !== 'done');
+    const gap = dist(prev, [s.lat, s.lon]);
+    prev = [s.lat, s.lon];
+    const tags = [...new Set(left.flatMap((p) => p.tags || []))].map((t) => TAG_NAME.get(t) || t);
+    const meta = [left.map((p) => (p.apt ? `кв. ${p.apt}` : '')).filter(Boolean).join(', ') || (s.num ? 'без квартиры' : ''), ...tags].filter(Boolean).join(' · ');
+    return h('button', { class: 'next-row', type: 'button', onclick: () => openStop(s.key) },
+      h('span', { class: 'next-n' }, String(s.no)),
+      h('span', { class: 'next-main' }, h('b', null, place(s)), meta ? h('small', null, meta) : null),
+      h('span', { class: 'next-d' }, h('b', null, far(gap)), packs(left.length)));
+  });
+  return h('section', { class: 'next-block', 'aria-label': 'Дальше' },
+    h('div', { class: 'next-h' }, h('b', null, 'Дальше'),
+      h('button', { class: 'link', type: 'button', onclick: () => { runAll = !runAll; renderRun(); if (runAll) setTimeout(() => { const el = $('run-all'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50); } }, runAll ? 'Свернуть' : `Весь рейс · ещё ${rest}`)),
+    ...rows);
+}
+
+// ---------- "Пачки": every parcel of the day ----------
+
+let parcelFind = '';
+let parcelShow = 'all';
+
+function renderParcels() {
+  const box = $('parcels');
+  const all = state.parcels.filter((p) => db.sorting || !p.far || p.st !== 'pool');
+  const stateOf = (p) => (p.st === 'done' ? (p.fail ? 'fail' : 'done') : p.st === 'run' ? 'run' : 'pool');
+  const order = new Map(state.run ? runStops().filter((s) => !s.done).map((s, i) => [s.key, i]) : []);
+  const nowKey = state.run ? (runStops().find((s) => !s.done) || {}).key : '';
+  const rank = (p) => (p.st === 'done' ? 2e6 : p.st === 'run' && order.has(keyOf(p)) ? order.get(keyOf(p)) : 1e6);
+  const counts = { all: all.length, run: 0, done: 0, nophoto: 0 };
+  for (const p of all) {
+    if (p.st === 'run') counts.run++;
+    if (p.st === 'done') counts.done++;
+    if (p.ph !== 2 && p.st !== 'done') counts.nophoto++;
+  }
+  const want = fold(parcelFind.trim());
+  const shown = all
+    .filter((p) => parcelShow === 'all' || (parcelShow === 'run' && p.st === 'run') || (parcelShow === 'done' && p.st === 'done') || (parcelShow === 'nophoto' && p.ph !== 2 && p.st !== 'done'))
+    .filter((p) => !want || String(p.no) === want || fold(label(p)).includes(want))
+    // in the order he drives: the one now first, then the run, then those not in it, the handed over last
+    .sort((a, b) => rank(a) - rank(b) || a.no - b.no);
+  const word = { run: 'в рейсе', pool: 'не в рейсе', done: 'отдал', fail: 'не отдал' };
+  const row = (p) => {
+    const st = keyOf(p) === nowKey && p.st === 'run' ? 'now' : stateOf(p);
+    const ph = p.ph ? h('img', { class: 'prow-ph', alt: '' }) : h('span', { class: 'prow-ph none' }, icon('camera', 20));
+    if (p.ph) photos.get(p.id).then((url) => { if (url) ph.src = url; });
+    const tags = tagText(p);
+    const meta = [p.apt ? `кв. ${p.apt}` : 'без кв.', tags, p.st === 'done' && p.fail ? failText(p).toLowerCase() : ''].filter(Boolean).join(' · ');
+    return h('button', { class: 'prow', type: 'button', onclick: () => openPhoto(p, renderParcels) },
+      ph,
+      h('span', { class: 'prow-main' }, h('b', null, `№${p.no} · ${place(p)}`), h('small', null, meta)),
+      h('span', { class: 'prow-st ' + st }, st === 'now' ? 'сейчас' : word[st]));
+  };
+  const input = h('input', { class: 'psearch-in', type: 'search', placeholder: 'Адрес или номер пачки', value: parcelFind, 'aria-label': 'Найти пачку' });
+  input.addEventListener('input', () => {
+    parcelFind = input.value;
+    const at = input.selectionStart;
+    renderParcels();
+    const again = $('parcels').querySelector('.psearch-in');
+    again.focus();
+    again.setSelectionRange(at, at);
+  });
+  const chip = (id, text) => h('button', { class: 'pf' + (parcelShow === id ? ' on' : ''), type: 'button', onclick: () => { parcelShow = id; renderParcels(); } }, `${text} ${counts[id]}`);
+  fill(box,
+    h('div', { class: 'run-head' }, h('div', { class: 'run-top' }, h('h1', null, 'Пачки'), h('span', { class: 'run-count' }, `${packs(all.length)} сегодня`))),
+    h('label', { class: 'psearch' }, icon('search', 20), input),
+    h('div', { class: 'pfilters' }, chip('all', 'Все'), chip('run', 'В рейсе'), chip('done', 'Отдал'), chip('nophoto', 'Без фото')),
+    shown.length
+      ? h('div', { class: 'plist', id: 'parcel-list' }, ...shown.slice(0, 200).map(row))
+      : h('p', { class: 'hint' }, all.length ? 'Ничего не нашёл.' : 'Пачек пока нет. Сними этикетки на погрузке.'),
+    shown.length > 200 ? h('p', { class: 'hint' }, `Показаны первые 200 из ${shown.length}. Уточни поиск.`) : null,
+    h('button', { class: 'pfab', type: 'button', onclick: () => setTab('scan') }, icon('scan', 22), 'Добавить пачку'),
+  );
+}
+
+// ---------- "Ещё" ----------
+
+function renderMore() {
+  const row = (ico, title, note, onclick, cls = '') => h('button', { class: 'more-row' + (cls ? ' ' + cls : ''), type: 'button', onclick }, icon(ico, 22), h('span', null, h('b', null, title), note ? h('small', null, note) : null));
+  const runs = dayLog().runs.length;
+  fill($('more'),
+    h('div', { class: 'run-head' }, h('div', { class: 'run-top' }, h('h1', null, 'Ещё'))),
+    profile ? h('div', { class: 'more-me' }, h('b', null, profile.name || profile.login), h('small', null, [ROLE_NAME[profile.role] || '', homeNums(db.home)].filter(Boolean).join(' · '))) : null,
+    h('div', { class: 'more-list' },
+      row('list', 'Отчёт за день', runs ? `рейсов: ${runs}` : 'что отдано и что нет', openReport),
+      row('settings', 'Настройки', 'тема, звук, карта, чтение этикеток', openSettings),
+      isAdmin() ? row('key', 'Кабинет управляющего', 'люди, рейсы вживую, отчёты', () => { location.href = './admin.html'; }) : null,
+      profile ? row('away', 'Выйти', profile.login, logOut, 'bad') : row('key', 'Войти', '', () => askHome()),
     ),
   );
 }
@@ -5266,7 +5390,7 @@ function bind() {
   $('layer-btn').append(icon('layers'));
   $('far-btn').prepend(icon('away', 18));
   $('far-btn').addEventListener('click', showStrangers);
-  const tabIcons = { scan: 'scan', map: 'map', run: 'route' };
+  const tabIcons = { scan: 'scan', map: 'map', run: 'route', parcels: 'box', more: 'menu' };
   for (const b of document.querySelectorAll('.tabs button')) b.prepend(h('span', { class: 'tab-ico' }, icon(tabIcons[b.dataset.tab])));
 
   $('settings-btn').addEventListener('click', openSettings);
