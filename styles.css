@@ -1159,7 +1159,7 @@ body { letter-spacing: 0; }
 .label .pline:first-child { border-top: 2px solid var(--paper-ink); }
 .label .pline + .pline { box-shadow: none; }
 button.pline:active { background: rgba(0, 0, 0, 0.05); }
-.lcells { display: grid; grid-template-columns: 84px; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.lcells { display: grid; grid-template-columns: minmax(84px, max-content); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .lc { display: grid; align-content: center; gap: 1px; min-width: 0; min-height: 56px; padding: 7px 12px; border-left: 1px solid var(--paper-line); }
 .lc:first-child { border-left: 0; }
 .lc-apt { border-right: 2px solid var(--paper-ink); }

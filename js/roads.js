@@ -495,7 +495,8 @@ export class Roads {
         leg.walk = true;
         leg.line = [from.point, to];
         leg.meters = dl * WALK_DETOUR;
-        leg.seconds = walkL;      } else if (path && drive < Infinity) {
+        leg.seconds = walkL;
+      } else if (path && drive < Infinity) {
         leg.seconds = drive + PARK;
         this.trace(path, st.arc, sp, leg);
         const far = this.farSide(sp, st.arc);
