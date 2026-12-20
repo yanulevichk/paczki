@@ -419,7 +419,7 @@ main { position: relative; min-height: 0; }
 .stop-far { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--bad); font-weight: 700; font-size: 15px; line-height: 1.2; }
 .next .stop-far { margin-top: 6px; color: #ff9d94; font-size: 16px; }
 .stop-act { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.stop-move { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.stop-move { margin-top: 2px; }
 .stop-move .tool { background: var(--surface-2); box-shadow: none; }
 .tool:disabled { opacity: 0.4; }
 /* a stop the courier put in place himself */
@@ -1184,10 +1184,13 @@ button.pline:active { background: rgba(0, 0, 0, 0.05); }
 /* run: big count, one tick per address */
 .run-head h1 { font-size: 40px; line-height: 1; }
 .run-count { font-size: 15px; font-weight: 600; color: var(--ink-2); }
-.ticks { display: flex; gap: 2px; height: 12px; }
+.ticks { display: flex; gap: 2px; height: 12px; min-width: 0; overflow: hidden; }
+/* a long run: the ticks get thinner and closer, the bar never grows wider than the screen */
+.ticks:has(i:nth-child(60)) { gap: 1px; }
 .ticks { --tick: var(--surface-2); }
 :root[data-theme='dark'] .ticks { --tick: #2e3238; }
-.ticks i { flex: 1; min-width: 2px; border-radius: 2px; background: var(--tick); }
+.ticks i { flex: 1 1 0; min-width: 0; border-radius: 2px; background: var(--tick); }
+.ticks:has(i:nth-child(60)) i { border-radius: 0; }
 .ticks i.o { background: var(--ok); }
 .ticks i.x { background: var(--bad); }
 .ticks i.c { background: var(--accent); }
@@ -1349,6 +1352,11 @@ ol.steps { margin: 0 0 14px; padding-left: 22px; display: grid; gap: 8px; line-h
 .redo span { font-size: 14px; opacity: 0.85; line-height: 1.4; }
 .photo-none { display: grid; place-items: center; gap: 8px; min-height: 180px; border-radius: 14px; border: 2px dashed rgba(255, 255, 255, 0.2); opacity: 0.75; }
 .card-tags { justify-content: flex-start; }
-.place-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; max-height: 50vh; overflow: auto; }
-.place-key { min-height: 56px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.06); color: inherit; font: inherit; font-size: 22px; font-weight: 700; }
-.place-key.on { background: #ffd23f; color: #15171a; border-color: #ffd23f; }
+/* "На место…": a number typed on large keys, and the address it lands next to */
+.pad-num { font-size: 44px; font-weight: 800; text-align: center; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+.pad-said { text-align: center; min-height: 2.6em; margin: 0; opacity: 0.85; }
+.pad-said.bad { color: #ff6b6b; opacity: 1; }
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pad-key { min-height: 58px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.07); color: inherit; font: inherit; font-size: 26px; font-weight: 700; }
+.pad-key:active { background: rgba(255, 210, 63, 0.3); }
+.pad-key.pad-back { font-size: 15px; font-weight: 600; opacity: 0.8; }

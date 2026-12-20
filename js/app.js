@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 37;
+const VERSION = 38;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -682,22 +682,55 @@ function openPhoto(p, after) {
   });
 }
 
-/** "На место…": a large key per number the stop can have in the run, easy to hit in gloves. */
+/**
+ * "На место…": the number is typed on large keys of its own (no phone keyboard over half the screen), and under
+ * it the address now at that place says where the stop will stand. "Первым" and "Последним" need no number.
+ */
 function askPlace(s, before, count) {
   const lo = before + 1;
-  const keys = [];
-  for (let n = lo; n <= before + count; n++) {
-    keys.push(h('button', { class: 'place-key' + (n === s.no ? ' on' : ''), type: 'button', disabled: n === s.no, onclick: () => {
-      closeSheet();
-      moveStop(s.key, n - lo, false);
-      toast(`${place(s)} теперь №${n}`, 'good');
-    } }, String(n)));
-  }
+  const hi = before + count;
+  const todo = runStops().filter((x) => !x.done);
+  let typed = '';
+  const shown = h('div', { class: 'pad-num', 'aria-live': 'polite' });
+  const said = h('p', { class: 'pad-said' });
+  const ok = h('button', { class: 'btn primary wide', type: 'button', onclick: () => put(Number(typed)) }, 'Поставить');
+  const put = (n) => {
+    if (!(n >= lo && n <= hi) || n === s.no) return;
+    closeSheet();
+    moveStop(s.key, n - lo, false);
+    toast(`${place(s)} теперь №${n}`, 'good');
+  };
+  const show = () => {
+    const n = Number(typed);
+    shown.textContent = typed ? '№' + typed : '№…';
+    const there = typed ? todo[n - lo] : null;
+    said.textContent = !typed ? `Сейчас №${s.no}. Набери номер от ${lo} до ${hi}.`
+      : n < lo || n > hi ? `Такого номера нет: от ${lo} до ${hi}`
+      : n === s.no ? 'Он и так на этом месте'
+      : n < s.no ? `Встанет перед: ${place(there)}`
+      : `Встанет после: ${place(there)}`;
+    said.classList.toggle('bad', !!typed && (n < lo || n > hi));
+    ok.disabled = !typed || n < lo || n > hi || n === s.no;
+  };
+  const key = (label, fn, cls = '') => h('button', { class: 'pad-key' + (cls ? ' ' + cls : ''), type: 'button', onclick: () => { fn(); show(); } }, label);
+  const digit = (d) => key(String(d), () => {
+    if (typed.length < String(hi).length) typed = (typed + d).replace(/^0+/, '');
+  });
+  show();
   openSheet({
-    title: 'На какое место',
+    title: place(s),
     body: [
-      h('p', { class: 'hint' }, `${place(s)}. Сейчас №${s.no}. Нажми номер, на который поставить.`),
-      h('div', { class: 'place-keys' }, ...keys),
+      shown,
+      said,
+      h('div', { class: 'pad' },
+        ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(digit),
+        key('Стереть', () => (typed = typed.slice(0, -1)), 'pad-back'),
+        digit(0),
+        key('Очистить', () => (typed = ''), 'pad-back')),
+      ok,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', disabled: s.no === lo, onclick: () => put(lo) }, icon('first', 20), 'Первым'),
+        h('button', { class: 'btn', type: 'button', disabled: s.no === hi, onclick: () => put(hi) }, icon('down', 20), 'Последним')),
     ],
   });
 }
@@ -707,7 +740,7 @@ function askPlace(s, before, count) {
  */
 function dragList(ol, moved) {
   const HOLD = 420;
-  let timer = 0, row = null, startY = 0, startX = 0, rows = [], from = 0, to = 0, live = false, swallow = false;
+  let timer = 0, row = null, startY = 0, startX = 0, rows = [], from = 0, to = 0, live = false, swallow = false, pid = 0;
   const stopTouch = (e) => {
     if (live) e.preventDefault();
   };
@@ -717,6 +750,10 @@ function dragList(ol, moved) {
     from = to = rows.indexOf(row);
     row.classList.add('dragging');
     ol.classList.add('sorting');
+    // only a row being dragged takes the finger: a plain tap still reaches the keys inside the row
+    try {
+      ol.setPointerCapture(pid);
+    } catch {}
     if (navigator.vibrate) navigator.vibrate(30);
     document.addEventListener('touchmove', stopTouch, { passive: false });
   };
@@ -742,15 +779,13 @@ function dragList(ol, moved) {
     const li = e.target.closest('li[data-key]');
     if (!li || e.button > 0 || e.target.closest('input, textarea')) return;
     row = li;
+    pid = e.pointerId;
     startY = e.clientY;
     startX = e.clientX;
     if (e.target.closest('.stop-grip')) {
       e.preventDefault();
       begin();
     } else timer = setTimeout(() => { timer = 0; if (row) begin(); }, HOLD);
-    try {
-      ol.setPointerCapture(e.pointerId);
-    } catch {}
   });
   ol.addEventListener('pointermove', (e) => {
     if (!row) return;
@@ -4429,15 +4464,8 @@ function renderRun() {
       if (s.done) main.push(h('div', { class: 'stop-act' }, h('button', { class: 'btn', type: 'button', onclick: () => deliver(s.key, false) }, 'Вернуть в рейс')));
       else {
         main.push(handRow(s));
-        // the courier's own order: this stop goes where he wants it, the stops after it are worked out again
-        main.push(h('div', { class: 'stop-move', role: 'group', 'aria-label': 'Порядок' },
-          h('button', { class: 'tool', type: 'button', disabled: at === 0, onclick: () => moveStop(s.key, 0) }, icon('first', 18), 'Следующим'),
-          // the stops he has put in place stay first, this one goes right after them: the nearest, then the big boxes
-          h('button', { class: 'tool', type: 'button', disabled: !fixed || at < fixed, onclick: () => moveStop(s.key, fixed) }, icon('down', 18), fixed ? `За моими, №${NB}${done.length + fixed + 1}` : 'За моими'),
-          h('button', { class: 'tool', type: 'button', disabled: at <= 0, onclick: () => moveStop(s.key, at - 1) }, icon('up', 18), 'Выше'),
-          h('button', { class: 'tool', type: 'button', disabled: at >= todo.length - 1, onclick: () => moveStop(s.key, at + 1) }, icon('down', 18), 'Ниже'),
-          h('button', { class: 'tool', type: 'button', disabled: todo.length < 2, onclick: () => askPlace(s, done.length, todo.length) }, icon('list', 18), 'На место…'),
-        ));
+        // the courier's own order: one key; where to put the stop is chosen in its sheet (or the row is dragged)
+        main.push(h('button', { class: 'btn wide stop-move', type: 'button', disabled: todo.length < 2, onclick: () => askPlace(s, done.length, todo.length) }, icon('swap', 20), 'Переставить'));
       }
     }
     const mine = !s.done && at >= 0 && at < fixed;
@@ -4491,7 +4519,7 @@ function renderRun() {
       ? h('div', { class: 'split mine-note' }, h('span', { class: 'hint' }, fixed >= todo.length ? 'Весь порядок твой.' : fixed === 1 ? 'Первый адрес твой, остальные посчитаны после него.' : `Первые ${addrs(fixed)} в твоём порядке, остальные посчитаны после них.`), h('button', { class: 'link', type: 'button', onclick: freeOrder }, 'Посчитать всё заново'))
       : null,
     todo.length > 1 ? dragList(h('ol', { class: 'stops' }, todo.slice(1).map(item)), (key, i) => moveStop(key, i + 1, false)) : null,
-    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: удерживай адрес и тащи вверх или вниз. Или открой адрес и нажми «На место…».') : null,
+    todo.length > 2 && !fixed ? h('p', { class: 'hint run-tip' }, 'Поменять порядок: удерживай адрес и тащи вверх или вниз. Или открой адрес и нажми «Переставить».') : null,
     done.length ? h('h2', { class: 'run-sub' }, `Отдано: ${done.length}`) : null,
     done.length ? h('ol', { class: 'stops' }, done.map(item)) : null,
     h('div', { class: 'run-foot' },
