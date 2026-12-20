@@ -14,6 +14,7 @@ import { Plan } from '../js/plan.js';
 import { askClaude, parseAnswer, costOf, ReadError, askFirm } from '../js/ocr.js';
 import { firmName, firmFromCode } from '../js/firms.js';
 import { readDay, dayFile, meters } from '../js/track.js';
+import { tidyLogin } from '../js/cloud.js';
 import { parseAddressCode, parseRoutingCode, labelCodes, mergeCodes, resolveCodes, fingerprint } from '../js/codes.js';
 
 const db = new AddressDb(JSON.parse(await readFile(new URL('../data/district.json', import.meta.url), 'utf8')));
@@ -1413,4 +1414,11 @@ test('the day track: drives, parkings with the walk to the doors, long stands', 
   const gap = pts.slice(0, 50).concat(pts.slice(50).map((p) => [p[0] + 600, ...p.slice(1)]));
   assert.equal(readDay({ pts: gap, ev: [] }).gaps.length, 1);
   assert.equal(readDay({ pts: [], ev: [] }).parks.length, 0);
+});
+test('a login is latin letters and digits, 3 to 24, in lower case', () => {
+  assert.equal(tidyLogin(' Ivan.K '), 'ivan.k');
+  assert.equal(tidyLogin('zhenya_1240'), 'zhenya_1240');
+  assert.equal(tidyLogin('Иван'), '');
+  assert.equal(tidyLogin('ab'), '');
+  assert.equal(tidyLogin('a b c'), '');
 });

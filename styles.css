@@ -1327,3 +1327,6 @@ ol.steps { margin: 0 0 14px; padding-left: 22px; display: grid; gap: 8px; line-h
 .pool-tap { padding: 0; border: 0; background: none; color: inherit; text-align: left; font: inherit; }
 .pool-list { margin-bottom: 8px; }
 .go-dock .link { display: block; margin: 8px auto 0; }
+/* under the way in: a quiet line to the other way */
+.auth-switch { margin: 14px 0 0; text-align: center; color: var(--ink-2); font-size: 15px; }
+.auth-switch .link { font-size: 15px; }

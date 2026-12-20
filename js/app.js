@@ -13,7 +13,8 @@ import { scanCodes, resolveCodes, mergeCodes, warmCodes } from './codes.js';
 import { registryFind, osmFind, osmAbout, photonFind } from './services.js';
 import { Roads } from './roads.js';
 import { learn, habitOf, habitText } from './habit.js';
-import { ALL, FIRST_PIN, PIN_RE, accessKeys, pinOpens, entered, pinChanged, withPins, fileText, adminOpens } from './access.js';
+import { ALL } from './access.js';
+import { cloud, savedProfile } from './cloud.js';
 import { Plan, planLayer, labelFonts } from './plan.js';
 import { doorFor, doorName } from './doors.js';
 import { flatId, recordOf, guessFloor, guessFromKnown, floorName, flatText, readShared, mergeBooks, sharedText, shareable } from './flats.js';
@@ -24,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 33;
+const VERSION = 34;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -3677,6 +3678,7 @@ function deliver(key, yes, fail = null) {
   if (fail) toast('Не отдал: ' + (FAIL_NAME.get(fail.why) || '').toLowerCase(), 'good');
   // the day's track, when it is written, gets the moment and the address (never a name)
   const was = runStops().find((s) => s.key === key);
+  if (was) pushStop(was, yes ? (fail ? 'fail' : 'done') : 'back', fail ? FAIL_NAME.get(fail.why) || fail.why : '');
   if (was) dayTrack.note(yes ? (fail ? 'fail' : 'done') : 'back', `${place(was)}, ${packs(was.parcels.length)}` + (fail ? `: ${(FAIL_NAME.get(fail.why) || '').toLowerCase()}` : ''));
   const handed = yes && !fail ? runStops().find((s) => s.key === key) : null;
   // handed over the stop being led to: the leading turns to the next stop before the screens are drawn again
@@ -4111,6 +4113,7 @@ function finishRun() {
       scanMode = 'add';
       routeToken++;
       commit();
+      pushLive(); // the office sees the run closed
       setTab(poolParcels().length ? 'map' : 'scan');
     },
   });
@@ -4198,6 +4201,7 @@ function letsGo(todo) {
   dayTrack.note('go', `рейс: ${packs(todo.reduce((n, s) => n + s.parcels.length, 0))}, ${addrs(todo.length)}`);
   state.run.load = false;
   commit();
+  pushLive();
   if (todo.length) startNav(todo[0].key);
 }
 
@@ -4540,30 +4544,20 @@ function openSettings() {
   const fetchReading = h('button', { class: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; offline.textContent = 'Скачиваю чтение на телефон'; offline.textContent = (await Promise.all([warmLocalOcr(), warmCodes()])).every(Boolean) ?'Готово: чтение на телефоне скачано и работает без интернета.' : 'Не скачалось: нет связи. Попробуй ещё раз.'; e.target.disabled = false; } }, 'Скачать чтение на телефон');
   const admin = isAdmin();
   const body = [
-    db.zones.length > 1
-      ? block(
-          'Мой район',
-          h('p', { class: 'lead' }, loggedIn() ? db.sorting ? 'Ты вошёл как сортировщик всех районов.' : (db.home.length > 1 ? 'Ты вошёл в районы ' : 'Ты вошёл в район ') + homeNums() + '.' : 'Ты ещё не вошёл.'),
-          h('div', { class: 'row' },
-            admin || !loggedIn() ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); askHome(); } }, loggedIn() ? 'Войти в другой район' : 'Войти') : null,
-            loggedIn() ? h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); logOut(); } }, 'Выйти') : null,
-          ),
-          admin ? h('p', { class: 'hint' }, 'Район пачки определяется по адресу и границам на карте. Пачки в куче общие: после входа в другой район меняется только то, какие из них твои.') : null,
-        )
-      : null,
+    block(
+      'Я',
+      h('p', { class: 'lead' }, profile ? `${profile.name || profile.login} (${profile.login}), ${ROLE_NAME[profile.role] || profile.role}.` : 'Ты ещё не вошёл.'),
+      loggedIn() ? h('p', { class: 'hint' }, db.sorting ? 'Ты сортируешь все районы.' : (db.home.length > 1 ? 'Твои районы: ' : 'Твой район: ') + homeNums() + '. Районы даёт управляющий в кабинете.') : null,
+      profile
+        ? h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); logOut(); } }, 'Выйти')
+        : h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); askHome(); } }, 'Войти'),
+    ),
     block(
       'Новый день',
       h('button', { class: 'btn danger wide', type: 'button', onclick: askFresh }, 'Начать заново'),
       h('p', { class: 'hint' }, (state.parcels.length ? `Сейчас пачек: ${state.parcels.length}. ` : '') + 'Стирает пачки и рейс, счёт снова с 1. Район, заметки и подъезды остаются.'),
     ),
     db.zones.length > 1 && loggedIn() && admin ? numBlock(block) : null,
-    db.zones.length > 1 && admin
-      ? block(
-          'Пин-коды',
-          h('p', { class: 'hint' }, 'Ты администратор и управляешь пинами всех районов. Новый пин действует на всех телефонах через минуту после того, как сохранишь файл на GitHub. Кто вошёл со старым пином, того приложение выпустит и попросит новый.'),
-          h('button', { class: 'btn wide', type: 'button', onclick: () => { closeSheet(); openPins(); } }, 'Сменить пин-коды'),
-        )
-      : null,
     block(
       'Вид',
       seg('Тема', state.settings.theme, [['dark', 'Тёмная'], ['light', 'Светлая'], ['auto', 'Как в телефоне']], (v) => { state.settings.theme = v; store.save(state); applyTheme(); }),
@@ -4663,13 +4657,13 @@ function openSettings() {
       // the day's track lives here, out of the way, and under the report of the day
       h('button', { class: 'link track-link', type: 'button', onclick: openTrack }, dayTrack.on ? 'Запись маршрута: идёт' : 'Запись маршрута'),
     ),
-    block(
-      'Администратор',
-      admin
-        ? h('button', { class: 'btn wide', type: 'button', onclick: () => { adminOut(); closeSheet(); openSettings(); } }, 'Выйти из режима администратора')
-        : h('button', { class: 'btn wide', type: 'button', onclick: () => openAdmin(() => openSettings(), () => openSettings()) }, 'Вход администратора'),
-      h('p', { class: 'hint' }, admin ? 'Ты администратор: тебе открыты районы, номера, пины и все настройки. Перед тем как отдать телефон курьеру, выйди из этого режима.' : 'Районы, номера, пины и настройки меняет администратор.'),
-    ),
+    admin
+      ? block(
+          'Кабинет управляющего',
+          h('a', { class: 'btn go wide', href: './admin.html', target: '_blank', rel: 'noopener' }, 'Открыть кабинет'),
+          h('p', { class: 'hint' }, 'Люди и районы, рейсы вживую, отчёты за день и поиск пачки. Лучше открывать на компьютере.'),
+        )
+      : null,
   );
   body.push(
     block(
@@ -4706,205 +4700,219 @@ function setHome(ids) {
 }
 const HELLO = 'paczki.hello';
 
-// ---------- the way in: a district and its pin ----------
-const ACCESS = 'paczki.access'; // the last access.json seen, for entering without signal
-const GH_EDIT = 'https://github.com/yanulevichk/paczki/edit/main/access.json';
-let accessFile = null;
+// ---------- the way in: one's own account, let in by the manager ----------
+// A person makes an account once on the phone (name, login, password). Until the manager has let him in and
+// given him his districts in the office, he waits. After that the phone remembers him: the app works without
+// signal with the profile it saw last, and asks the base again when there is signal.
+let profile = savedProfile();
 let entering = false;
 
-/** Entered with a pin: the districts are chosen and the fingerprints of their pins are held. */
-const loggedIn = () => Array.isArray(state.settings.home) && !!state.settings.pass;
+/** Let in and given districts: the app is worked with. */
+const loggedIn = () => !!profile && profile.status === 'ok' && Array.isArray(state.settings.home) && state.settings.home.length > 0;
 
-/** The pins of the site; the last copy seen when there is no signal. */
-async function loadAccess() {
-  try {
-    const res = await fetch('./access.json?t=' + Date.now(), { cache: 'no-store' });
-    if (res.ok) {
-      accessFile = await res.json();
-      try {
-        localStorage.setItem(ACCESS, JSON.stringify(accessFile));
-      } catch {}
-      return accessFile;
-    }
-  } catch {}
-  if (!accessFile) {
-    try {
-      accessFile = JSON.parse(localStorage.getItem(ACCESS));
-    } catch {}
-  }
-  return accessFile;
+/** The manager: sees the office and may change the districts' numbers on the phone. */
+const isAdmin = () => !!profile && profile.status === 'ok' && profile.role === 'admin';
+
+const ROLE_NAME = { courier: 'курьер', sorter: 'сортировщик', admin: 'управляющий' };
+
+/** The districts a profile works: a sorter (and the manager with none given) works all of them. */
+function zonesOf(p) {
+  const all = db.zones.map((z) => z.id);
+  const own = (p.zones || []).filter((id) => all.includes(id));
+  if (p.role === 'sorter' || (p.role === 'admin' && !own.length)) return all;
+  return own;
 }
 
-/** The administrator: entered with the login and password, may change everything. */
-const isAdmin = () => !!state.settings.admin;
-
 /**
- * The way in for the administrator: a login and a password. `then` runs once he has entered;
- * `back` once the window is shut without entering.
+ * The base has said who this phone is: let him in, keep him waiting, or let him out. `quiet` when it is the
+ * check made in passing: nothing is said unless something changed.
  */
-function openAdmin(then, back = null) {
-  const login = h('input', { class: 'input', id: 'admin-login', type: 'text', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' });
-  const word = h('input', { class: 'input', id: 'admin-pass', type: 'password', autocomplete: 'current-password', enterkeyhint: 'go' });
-  const said = h('p', { class: 'hint', role: 'status' }, 'Только для администратора: он меняет районы, номера, пины и все настройки.');
-  const go = h('button', { class: 'btn primary wide', type: 'button' }, 'Войти как администратор');
-  let done = false;
-  const enter = async () => {
-    if (!login.value.trim() || !word.value) {
-      said.textContent = 'Впиши логин и пароль.';
-      said.classList.add('bad-text');
+function applyProfile(p, quiet = false) {
+  const was = profile;
+  profile = p;
+  if (!p) {
+    if (was || !quiet) askHome();
+    return;
+  }
+  if (p.status === 'off') {
+    stopNav();
+    openWait('Доступ выключен', 'Управляющий выключил твой вход. Если это ошибка, напиши ему.');
+    return;
+  }
+  const ids = p.status === 'ok' ? zonesOf(p) : [];
+  if (!ids.length) {
+    openWait('Ждём подтверждения', `${p.name || p.login}, твой вход создан. Управляющий увидит тебя в кабинете, подтвердит и даст район. Потом нажми «Проверить».`);
+    return;
+  }
+  const same = Array.isArray(state.settings.home) && ids.length === state.settings.home.length && ids.every((id) => state.settings.home.includes(id));
+  if (same) {
+    if (sheetOpen() && !quiet) closeSheet();
+    render();
+    $('district').textContent = homeText();
+    return;
+  }
+  entering = true;
+  if (sheetOpen()) closeSheet();
+  entering = false;
+  setHome(ids); // starts the app over with the new districts
+}
+
+/** Asked of the base when there is signal: districts given, the account switched off, the password changed. */
+async function checkAccess() {
+  if (!profile || navigator.onLine === false) return;
+  const got = await cloud.profile();
+  if (got.error) return; // no signal or the base asleep: the phone goes on with what it knew
+  const p = got.profile;
+  const changed = !p || p.status !== profile.status || p.role !== profile.role || (p.zones || []).join() !== (profile.zones || []).join();
+  if (changed) applyProfile(p, true);
+}
+
+async function logOut() {
+  stopNav();
+  await cloud.signOut();
+  profile = null;
+  state.settings.pass = null;
+  store.save(state);
+  render();
+  askHome();
+}
+
+/** Waiting for the manager, or let out: one window with "Проверить" and "Выйти". */
+function openWait(title, text) {
+  const said = h('p', { class: 'hint', role: 'status' });
+  const again = h('button', { class: 'btn go wide', type: 'button' }, 'Проверить');
+  again.onclick = async () => {
+    again.disabled = true;
+    said.textContent = 'Спрашиваю управляющего';
+    const got = await cloud.profile();
+    again.disabled = false;
+    if (got.error) {
+      said.textContent = got.error;
       return;
     }
-    go.disabled = true;
-    said.textContent = 'Проверяю';
+    const p = got.profile;
+    if (p && p.status === 'ok' && zonesOf(p).length) {
+      applyProfile(p);
+      return;
+    }
+    said.textContent = p && p.status === 'off' ? 'Доступ всё ещё выключен.' : 'Пока не подтвердил. Попробуй чуть позже.';
+  };
+  entering = true;
+  if (sheetOpen()) closeSheet();
+  entering = false;
+  openSheet({
+    title,
+    body: [
+      h('p', { class: 'lead' }, text),
+      said,
+      again,
+      h('button', { class: 'btn light wide', type: 'button', onclick: () => { entering = true; closeSheet(); entering = false; logOut(); } }, 'Выйти'),
+    ],
+    closed: () => {
+      if (!loggedIn() && !entering) setTimeout(() => openWait(title, text), 250);
+    },
+  });
+}
+
+/**
+ * The way in: a login and a password, and under them a quiet link to register. Asked until he has entered:
+ * the app is not used without it.
+ */
+function askHome(reason = '') {
+  let fresh = false;
+  const name = h('input', { class: 'input', id: 'in-name', type: 'text', autocomplete: 'name', maxlength: '40', placeholder: 'Например: Иван' });
+  const login = h('input', { class: 'input', id: 'in-login', type: 'text', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', maxlength: '24', placeholder: 'например: ivan' });
+  const word = h('input', { class: 'input', id: 'in-pass', type: 'password', autocomplete: 'current-password', enterkeyhint: 'go' });
+  const nameRow = h('div', { class: 'field', hidden: true }, h('label', { for: 'in-name' }, 'Имя'), name);
+  const said = h('p', { class: 'hint', role: 'status' }, reason);
+  const go = h('button', { class: 'btn go wide', type: 'button' }, 'Войти');
+  const other = h('p', { class: 'auth-switch' });
+  const setMode = (v) => {
+    fresh = v;
+    nameRow.hidden = !v;
+    word.autocomplete = v ? 'new-password' : 'current-password';
+    go.textContent = v ? 'Зарегистрироваться' : 'Войти';
+    said.textContent = v ? 'Логин латинскими буквами, пароль от 6 знаков. Потом управляющий подтвердит тебя и даст район.' : reason;
     said.classList.remove('bad-text');
-    const file = await loadAccess();
-    const ok = await adminOpens(file, login.value, word.value);
+    const head = document.querySelector('.sheet-head h2');
+    if (head) head.textContent = v ? 'Регистрация' : 'Вход';
+    fill(other, v ? 'Уже есть вход? ' : 'Нет входа? ', h('button', { class: 'link', type: 'button', onclick: () => setMode(!v) }, v ? 'Войти' : 'Зарегистрироваться'));
+  };
+  const enter = async () => {
+    go.disabled = true;
+    said.classList.remove('bad-text');
+    said.textContent = 'Проверяю';
+    const got = fresh ? await cloud.signUp(login.value, name.value, word.value) : await cloud.signIn(login.value, word.value);
     go.disabled = false;
-    if (!ok) {
-      said.textContent = file && file.admin ? 'Логин или пароль не подошёл.' : 'Нет связи с сайтом: войти администратором можно, когда появится интернет.';
+    if (got.error || !got.profile) {
+      said.textContent = got.error || 'Не получилось войти. Попробуй ещё раз.';
       said.classList.add('bad-text');
-      word.value = '';
-      word.focus();
       signal('bad');
       return;
     }
-    state.settings.admin = file.admin;
-    store.save(state);
-    done = true;
-    closeSheet();
-    toast('Ты вошёл как администратор', 'good');
-    then();
+    word.value = '';
+    applyProfile(got.profile);
   };
   go.onclick = enter;
   word.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') enter();
   });
-  openSheet({
-    title: 'Администратор',
-    body: [
-      h('div', { class: 'field' }, h('label', { for: 'admin-login' }, 'Логин'), login),
-      h('div', { class: 'field' }, h('label', { for: 'admin-pass' }, 'Пароль'), word),
-      said,
-      go,
-    ],
-    closed: () => {
-      if (!done && back) setTimeout(back, 250);
-    },
-  });
-}
-
-function adminOut() {
-  state.settings.admin = null;
-  store.save(state);
-  toast('Режим администратора выключен');
-}
-
-/** The pin was changed on the site since this phone entered: it is let out and asked for the new one. */
-async function checkAccess() {
-  if (db.zones.length < 2) return;
-  const file = await loadAccess();
-  // the administrator's password was changed on the site: this phone is no longer the administrator's
-  if (isAdmin() && file && file.admin !== state.settings.admin) adminOut();
-  if (loggedIn() && pinChanged(file, state.settings.pass)) {
-    state.settings.pass = null;
-    store.save(state);
-    stopNav();
-    askHome('Пин твоего района сменили. Войди с новым пином.');
-  }
-}
-
-function logOut() {
-  state.settings.pass = null;
-  store.save(state);
-  stopNav();
-  render();
-  askHome();
-}
-
-/**
- * The way in: the courier taps his district (or two), or "Я сортирую все районы", and types the pin.
- * Asked until he has entered: the app is not used without it.
- */
-function askHome(reason = '') {
-  const all = db.zones.map((z) => z.id);
-  const chosen = new Set(Array.isArray(state.settings.home) && !(all.length > 2 && state.settings.home.length === all.length) ? state.settings.home : []);
-  let sorter = all.length > 2 && Array.isArray(state.settings.home) && state.settings.home.length === all.length;
-  const pin = h('input', { id: 'pin-input', class: 'input pin-code', type: 'password', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', enterkeyhint: 'go', maxlength: '8', placeholder: '••••' });
-  const said = h('p', { class: 'hint', role: 'status' }, reason || 'Пин выдаёт сортировщик. Развозишь два района — нажми оба.');
-  if (reason) said.classList.add('bad-text');
-  const btns = [];
-  const sync = () => {
-    for (const b of btns) b.setAttribute('aria-pressed', String(b.dataset.id === ALL ? sorter : chosen.has(b.dataset.id)));
-  };
-  const zoneBtn = (z) => {
-    const b = h('button', { class: 'who-btn z' + db.markOf(z.id), type: 'button', 'data-id': z.id, onclick: () => { sorter = false; chosen.has(z.id) ? chosen.delete(z.id) : chosen.add(z.id); sync(); pin.focus(); } },
-      h('b', null, db.numOf(z.id)), z.name ? h('span', null, z.name) : null);
-    btns.push(b);
-    return b;
-  };
-  const sortBtn = all.length > 2
-    ? h('button', { class: 'who-btn sorter', type: 'button', 'data-id': ALL, onclick: () => { sorter = !sorter; chosen.clear(); sync(); pin.focus(); } }, h('b', null, '1–4'), h('span', null, 'Я сортирую все районы'))
-    : null;
-  const go = h('button', { class: 'btn go wide', type: 'button' }, 'Войти');
-  const enter = async () => {
-    const ids = sorter ? all : all.filter((id) => chosen.has(id));
-    if (!ids.length) {
-      said.textContent = 'Нажми свой район.';
-      return;
-    }
-    if (!isAdmin() && !PIN_RE.test(pin.value)) {
-      said.textContent = 'Пин — от 4 до 8 цифр.';
-      pin.focus();
-      return;
-    }
-    go.disabled = true;
-    const file = await loadAccess();
-    const keys = accessKeys(ids, sorter);
-    const ok = isAdmin() || (await pinOpens(file, keys, pin.value));
-    go.disabled = false;
-    if (!ok) {
-      said.textContent = 'Пин не подошёл. Спроси пин у сортировщика.';
-      said.classList.add('bad-text');
-      pin.value = '';
-      pin.focus();
-      signal('bad');
-      return;
-    }
-    state.settings.pass = await entered(file, keys);
-    entering = true;
-    closeSheet();
-    entering = false;
-    setHome(ids);
-    $('district').textContent = homeText();
-  };
-  go.onclick = enter;
-  pin.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') enter();
-  });
-  const picks = h('div', { class: 'who-pick', role: 'group', 'aria-label': 'Район' }, ...db.zones.map(zoneBtn), sortBtn);
-  if (sortBtn) btns.push(sortBtn);
-  sync();
   $('district').textContent = homeText();
-  if (isAdmin()) said.textContent = reason || 'Ты администратор: выбери район, пин не нужен.';
-  const toAdmin = () => {
-    entering = true;
-    openAdmin(() => askHome(), () => askHome(reason));
-    entering = false;
-  };
+  entering = true;
+  if (sheetOpen()) closeSheet();
+  entering = false;
   openSheet({
     title: 'Вход',
     body: [
-      picks,
-      isAdmin() ? null : h('div', { class: 'field' }, h('label', { for: 'pin-input' }, 'Пин'), pin),
+      nameRow,
+      h('div', { class: 'field' }, h('label', { for: 'in-login' }, 'Логин'), login),
+      h('div', { class: 'field' }, h('label', { for: 'in-pass' }, 'Пароль'), word),
       said,
       go,
-      isAdmin() ? null : h('button', { class: 'btn light wide', type: 'button', onclick: toAdmin }, 'Вход администратора'),
+      other,
     ],
     // without entering the app is not used: the window comes back
     closed: () => {
-      if (!loggedIn() && !entering) setTimeout(() => askHome(reason), 250);
+      if (!loggedIn() && !entering && !profile) setTimeout(() => askHome(reason), 250);
     },
   });
+  setMode(false);
+  if (reason) said.classList.add('bad-text');
+}
+/** How the run goes, for the manager's office: done, not done, left, the next address and where the van is. */
+function pushLive() {
+  if (!loggedIn()) return;
+  const stops = state.run ? runStops() : [];
+  const ps = state.run ? runParcels() : [];
+  const next = stops.find((s) => !s.done);
+  cloud.live({
+    on_run: !!state.run,
+    done: ps.filter((p) => p.st === 'done' && !p.fail).length,
+    fail: ps.filter((p) => p.st === 'done' && p.fail).length,
+    total: ps.length,
+    next_addr: next ? place(next) : null,
+    lat: me ? me.lat : null,
+    lon: me ? me.lon : null,
+  });
+}
+
+/** What happened at a stop, one line per parcel, for the reports and the search of a parcel. */
+function pushStop(stop, status, reason = '') {
+  if (!loggedIn() || !stop) return;
+  for (const p of stop.parcels) {
+    cloud.event({
+      zone_id: p.zone || null,
+      parcel_no: p.no,
+      code: p.code || null,
+      address: place(stop),
+      apt: p.apt || null,
+      status,
+      reason: reason || null,
+      lat: stop.lat || p.lat || null,
+      lon: stop.lon || p.lon || null,
+    });
+  }
+  pushLive();
 }
 
 /** The courier's own number for his district, when the depot renumbers it (1250 becomes 3400). */
@@ -4913,7 +4921,7 @@ function numBlock(block) {
     const input = h('input', { id: 'num-' + id, type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: '10', value: db.numOf(id) });
     return { id, input, row: h('div', { class: 'field' }, h('label', { for: 'num-' + id }, db.home.length > 1 ? zoneLabel(id) : 'Номер района'), input) };
   });
-  const said = h('p', { class: 'hint', role: 'status' }, 'Если район перенумеровали (был 1250, стал 3400), впиши новый номер. Граница района и пин не меняются.');
+  const said = h('p', { class: 'hint', role: 'status' }, 'Если район перенумеровали (был 1250, стал 3400), впиши новый номер. Граница района не меняется.');
   const save = () => {
     const names = { ...(state.settings.names || {}) };
     for (const { id, input } of rows) {
@@ -4938,10 +4946,6 @@ function numBlock(block) {
   return block(db.home.length > 1 ? 'Номера районов' : 'Номер района', ...rows.map((r) => r.row), said, h('button', { class: 'btn wide', type: 'button', onclick: save }, 'Сохранить номер'));
 }
 
-/**
- * The one who sorts sets the pins: the app writes the new access.json, puts it on the clipboard,
- * and opens the file on GitHub, where he pastes it and saves.
- */
 /** "Записано квартир: 12 твоих, 40 в общей базе." */
 function flatsCount() {
   const mine = Object.values(ownFlats()).filter((r) => r.door !== undefined || r.floor !== undefined || r.lat !== undefined || r.code).length;
@@ -5028,60 +5032,6 @@ function openFlatsFile() {
       h('button', { class: 'btn primary wide', type: 'button', onclick: make }, 'Подготовить файл'),
       out,
     ],
-  });
-}
-
-function openPins() {
-  const keys = [...db.zones.map((z) => z.id), ALL];
-  const rows = keys.map((k) => {
-    const input = h('input', { id: 'pin-' + k, type: 'text', inputmode: 'numeric', pattern: '[0-9]*', autocomplete: 'off', maxlength: '8', placeholder: 'не менять' });
-    const name = k === ALL ? 'Сортировщик всех районов' : zoneLabel(k);
-    return { k, input, row: h('div', { class: 'field pin-row' }, h('label', { for: 'pin-' + k }, name), input) };
-  });
-  const said = h('p', { class: 'hint', role: 'status' }, `Впиши новый пин (4–8 цифр) только там, где его меняешь. Сначала у всех ${FIRST_PIN}.`);
-  const out = h('div', { class: 'pin-out', hidden: true });
-  const make = async () => {
-    const changes = {};
-    for (const { k, input } of rows) {
-      const v = input.value.trim();
-      if (!v) continue;
-      if (!PIN_RE.test(v)) {
-        said.textContent = 'Пин — от 4 до 8 цифр.';
-        said.classList.add('bad-text');
-        input.focus();
-        return;
-      }
-      changes[k] = v;
-    }
-    if (!Object.keys(changes).length) {
-      said.textContent = 'Не вписан ни один новый пин.';
-      return;
-    }
-    const text = fileText(await withPins(await loadAccess(), keys, changes));
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch {}
-    const area = h('textarea', { class: 'pin-file', readonly: true, rows: '9', 'aria-label': 'Новый файл access.json' });
-    area.value = text;
-    fill(out,
-      h('p', { class: 'lead' }, copied ? 'Файл скопирован. Теперь:' : 'Скопируй текст ниже (выдели всё и «Копировать»). Потом:'),
-      h('ol', { class: 'steps' },
-        h('li', null, 'Открой файл на GitHub кнопкой ниже и войди в GitHub, если попросит.'),
-        h('li', null, 'Выдели в файле всё и вставь скопированное.'),
-        h('li', null, 'Нажми «Commit changes».'),
-      ),
-      h('a', { class: 'btn go wide', href: GH_EDIT, target: '_blank', rel: 'noopener' }, 'Открыть access.json на GitHub'),
-      area,
-      h('p', { class: 'hint' }, 'Через минуту новый пин действует. Кто вошёл со старым, приложение выпустит при следующем открытии.' + (changes[ALL] ? ' Тебя тоже: войди с новым пином сортировщика.' : '') + ' Пины не пиши в общий чат — передай каждому лично.'),
-    );
-    out.hidden = false;
-    area.addEventListener('focus', () => area.select());
-  };
-  openSheet({
-    title: 'Пин-коды',
-    body: [...rows.map((r) => r.row), said, h('button', { class: 'btn primary wide', type: 'button', onclick: make }, 'Подготовить файл'), out],
   });
 }
 
@@ -5295,8 +5245,15 @@ async function boot() {
   setTab(state.run ? 'run' : 'scan');
   loadPlan();
   setTimeout(retryAway, 1500);
-  if (db.zones.length > 1 && !loggedIn()) askHome();
+  if (!loggedIn()) {
+    if (profile) applyProfile(profile);
+    else askHome();
+  }
   checkAccess();
+  // the manager's office sees how the run goes: every three minutes while there is one
+  setInterval(() => {
+    if (state.run && document.visibilityState === 'visible') pushLive();
+  }, 180000);
   loadSharedFlats();
   try {
     const hello = sessionStorage.getItem(HELLO);

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Пачки — кабинет</title>
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+<style>
+@font-face { font-family: 'Onest'; src: url('fonts/onest-cyrillic.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+:root {
+  --bg: #121418; --panel: #1b1e24; --panel-2: #23272e; --line: #2e333b;
+  --ink: #eef0f3; --ink-2: #a9b0ba; --ink-3: #737b86;
+  --accent: #ffd23f; --accent-ink: #15171a;
+  --ok: #3fb96b; --bad: #ff5a4f; --wait: #f5a524;
+  --font: 'Onest', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 400 15px/1.45 var(--font); }
+button, input, select { font: inherit; color: inherit; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 20px 18px 60px; }
+header.top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+header.top h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+header.top .who { margin-left: auto; color: var(--ink-2); }
+nav.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
+nav.tabs button { padding: 9px 16px; border: 0; border-radius: 10px; background: var(--panel); color: var(--ink-2); font-weight: 600; cursor: pointer; }
+nav.tabs button[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
+nav.tabs .n { display: inline-block; min-width: 20px; margin-left: 6px; padding: 0 6px; border-radius: 10px; background: var(--wait); color: #15171a; font-size: 12px; line-height: 20px; text-align: center; }
+.panel { background: var(--panel); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+.panel h2 { margin: 0 0 10px; font-size: 17px; font-weight: 650; }
+.hint { color: var(--ink-3); font-size: 14px; margin: 6px 0; }
+.bad { color: var(--bad); }
+.btn { padding: 9px 14px; border: 0; border-radius: 10px; background: var(--panel-2); font-weight: 600; cursor: pointer; }
+.btn:hover { filter: brightness(1.15); }
+.btn.go { background: var(--accent); color: var(--accent-ink); }
+.btn.danger { background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--bad); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.field { display: grid; gap: 4px; margin-bottom: 10px; }
+.field label { color: var(--ink-2); font-size: 13px; }
+.input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.input:focus, .btn:focus-visible, nav.tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.login { max-width: 380px; margin: 60px auto; }
+.login .seg { display: flex; gap: 6px; margin-bottom: 14px; }
+.login .seg button { flex: 1; padding: 8px; border: 0; border-radius: 10px; background: var(--panel-2); color: var(--ink-2); font-weight: 600; cursor: pointer; }
+.login .seg button[aria-pressed='true'] { background: var(--ink); color: var(--bg); }
+.person { display: grid; grid-template-columns: minmax(160px, 1.2fr) 170px minmax(240px, 1.6fr) 210px; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.person:first-of-type { border-top: 0; }
+.person b { display: block; font-size: 16px; }
+.person small { color: var(--ink-3); }
+.badge { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 8px; font-size: 12px; font-weight: 600; vertical-align: 2px; }
+.badge.wait { background: var(--wait); color: #15171a; }
+.badge.off { background: var(--panel-2); color: var(--ink-3); }
+.zones { display: flex; flex-wrap: wrap; gap: 6px; }
+.zones label { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 8px; background: var(--panel-2); cursor: pointer; font-weight: 600; }
+.zones input { accent-color: var(--accent); }
+select.input { padding: 8px 10px; }
+.acts { display: flex; gap: 6px; justify-content: flex-end; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 8px 8px; text-align: left; border-top: 1px solid var(--line); vertical-align: top; }
+th { color: var(--ink-3); font-weight: 600; font-size: 13px; border-top: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.st-done { color: var(--ok); font-weight: 600; }
+.st-fail { color: var(--bad); font-weight: 600; }
+.st-back { color: var(--ink-2); }
+#live-map { height: 380px; border-radius: 12px; margin-bottom: 12px; background: var(--panel-2); }
+.bar { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; min-width: 90px; }
+.bar i { display: block; height: 100%; background: var(--ok); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.sum { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.sum div { padding: 10px 14px; border-radius: 10px; background: var(--panel-2); }
+.sum b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+pre.sql { margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); color: var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pin { padding: 2px 7px; border-radius: 7px; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 12px; white-space: nowrap; }
+@media (max-width: 760px) {
+  .person { grid-template-columns: 1fr; }
+  .acts { justify-content: flex-start; }
+  .hide-s { display: none; }
+}
+</style>
+</head>
+<body>
+<main class="wrap" id="root"><p class="hint">Загружаю кабинет</p></main>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+<script type="module" src="js/admin.js"></script>
+</body>
+</html>
