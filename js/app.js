@@ -25,7 +25,7 @@ import { track as dayTrack, dayFile, dayLine } from './track.js';
 
 // The number of this build. It is the same in version.json and in sw.js: an app left open for days asks
 // the site for version.json now and then and reloads itself when the site has a newer build.
-const VERSION = 45;
+const VERSION = 46;
 // The revision of the addresses and of the drawing this build was made for: "rev" in tools/district.json,
 // which both builders write into data/district.json and data/map.json. Raise it there whenever the outlines
 // change, rebuild the data and set the same number here: a phone that still holds the older files asks again.
@@ -5073,6 +5073,12 @@ function applyProfile(p, quiet = false) {
     return;
   }
   const ids = p.status === 'ok' ? zonesOf(p) : [];
+  if (!ids.length && p.status === 'ok') {
+    // let in, but with no district this phone knows: said plainly instead of "waiting" for ever
+    const given = (p.zones || []).join(', ');
+    openWait('Нужен район', given ? `Управляющий пустил тебя в район ${given}, но такого района нет в приложении. Попроси его выбрать район из списка: ${db.zones.map((z) => z.id).join(', ')}.` : 'Управляющий пустил тебя, но не отметил район. Попроси его отметить твой район в кабинете. Приложение откроется само.', true);
+    return;
+  }
   if (!ids.length) {
     openWait('Ждём подтверждения', `${p.name || p.login}, готово. Подожди, пока управляющий подтвердит. Приложение откроется само.`, true);
     return;
@@ -5138,7 +5144,16 @@ function openWait(title, text, waiting = false) {
       applyProfile(p);
       return;
     }
-    if (!quiet) said.textContent = p && p.status === 'off' ? 'Доступ всё ещё выключен.' : 'Пока не подтвердил. Приложение откроется само, как только подтвердит.';
+    if (!p) {
+      clearInterval(waitTimer);
+      applyProfile(null);
+      return;
+    }
+    if (p.status === 'ok' && !zonesOf(p).length && title !== 'Нужен район') {
+      applyProfile(p); // let in without a district: the window says so
+      return;
+    }
+    if (!quiet) said.textContent = p.status === 'off' ? 'Доступ всё ещё выключен.' : p.status === 'ok' ? 'Пущен, но района всё ещё нет.' : 'Пока не подтвердил. Приложение откроется само, как только подтвердит.';
   };
   again.onclick = () => ask(false);
   clearInterval(waitTimer);
@@ -5170,10 +5185,10 @@ function openWait(title, text, waiting = false) {
  */
 function askHome(reason = '') {
   let fresh = false;
-  const name = h('input', { class: 'input', id: 'in-name', type: 'text', autocomplete: 'name', maxlength: '40', placeholder: 'Например: Иван' });
+  const name = h('input', { class: 'input', id: 'in-name', type: 'text', autocomplete: 'name', maxlength: '40', placeholder: 'Например: Иван Петров' });
   const login = h('input', { class: 'input', id: 'in-login', type: 'text', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', maxlength: '24', placeholder: 'например: ivan' });
   const word = h('input', { class: 'input', id: 'in-pass', type: 'password', autocomplete: 'current-password', enterkeyhint: 'go' });
-  const nameRow = h('div', { class: 'field', hidden: true }, h('label', { for: 'in-name' }, 'Имя'), name);
+  const nameRow = h('div', { class: 'field', hidden: true }, h('label', { for: 'in-name' }, 'Имя и фамилия'), name);
   const said = h('p', { class: 'hint', role: 'status' }, reason);
   const go = h('button', { class: 'btn go wide', type: 'button' }, 'Войти');
   const other = h('p', { class: 'auth-switch' });

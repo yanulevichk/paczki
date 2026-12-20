@@ -193,8 +193,11 @@ export const cloud = {
   },
   async setPerson(userId, patch) {
     const s = await sb();
-    const { error } = await s.from('profiles').update(patch).eq('user_id', userId);
+    const { data, error } = await s.from('profiles').update(patch).eq('user_id', userId).select('user_id, status, role, zones');
     if (error) throw new Error(say(error));
+    // the rules of the base turn a change by someone who is not the manager into "nothing changed", without an error
+    if (!data || !data.length) throw new Error('База не приняла изменение: этот вход не управляющий или работник удалён. Выйди и войди своим логином управляющего.');
+    return data[0];
   },
   async zones() {
     const s = await sb();

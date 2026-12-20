@@ -150,8 +150,8 @@ function peopleTab(body) {
   const save = async (p, patch, what) => {
     note('Сохраняю');
     try {
-      await cloud.setPerson(p.user_id, patch);
-      Object.assign(p, patch);
+      const saved = await cloud.setPerson(p.user_id, patch);
+      Object.assign(p, patch, saved || {});
       note(patch.status === 'ok' ? `${p.name || p.login}: ${what}. У него приложение откроется само за несколько секунд.` : `${p.name || p.login}: ${what}.`);
       return true;
     } catch (e) {
