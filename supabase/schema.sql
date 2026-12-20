@@ -108,6 +108,13 @@ create policy "events self read" on public.events for select using (user_id = au
 drop policy if exists "events self write" on public.events;
 create policy "events self write" on public.events for insert with check (user_id = auth.uid() and is_ok());
 
+-- права на таблицы для вошедших (что именно можно — решают правила выше); гостям — ничего
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.profiles, public.zones, public.live, public.events to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.is_admin(), public.is_ok() to authenticated;
+revoke all on public.profiles, public.zones, public.live, public.events from anon;
+
 -- кабинет видит рейсы вживую без перезагрузки
 do $$ begin
   alter publication supabase_realtime add table public.live;
